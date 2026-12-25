@@ -23,7 +23,7 @@ export async function embedTexts(
 	const timeoutSec = Math.max(5, config.timeoutSec ?? 30);
 	const timeoutMs = timeoutSec * 1000;
 
-	let timeoutId: ReturnType<typeof setTimeout> | undefined;
+	let timeoutId: number | undefined;
 	let abortHandler: (() => void) | undefined;
 	let timedOut = false;
 	try {
@@ -36,7 +36,7 @@ export async function embedTexts(
 		});
 		const guards: Promise<never>[] = [
 			new Promise<never>((_, reject) => {
-				timeoutId = setTimeout(() => {
+				timeoutId = window.setTimeout(() => {
 					timedOut = true;
 					reject(new Error(t('ai.error.timeout', { sec: timeoutSec })));
 				}, timeoutMs);
@@ -81,7 +81,7 @@ export async function embedTexts(
 		if (timedOut) throw new Error(t('ai.error.timeout', { sec: timeoutSec }));
 		throw e;
 	} finally {
-		if (timeoutId) clearTimeout(timeoutId);
+		if (timeoutId) window.clearTimeout(timeoutId);
 		if (signal && abortHandler) signal.removeEventListener('abort', abortHandler);
 	}
 }

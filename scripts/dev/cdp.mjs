@@ -1,8 +1,10 @@
 // Minimal CDP client for Obsidian E2E checks (dev only).
 // Usage: node cdp.mjs "<javascript expression>"  (or import functions in another script)
 const targets = await (await fetch('http://127.0.0.1:9222/json/list')).json();
-const pages = targets.filter((t) => t.type === 'page' && !(t.title || '').startsWith('Настройки'));
 const titleFilter = process.env.CDP_TITLE || '';
+const pages = targets.filter(
+	(t) => t.type === 'page' && (titleFilter.startsWith('Настройки') || !(t.title || '').startsWith('Настройки')),
+);
 const page = titleFilter ? pages.find((t) => (t.title || '').includes(titleFilter)) : pages[0];
 if (!page) {
 	console.error('No page target' + (titleFilter ? ` matching "${titleFilter}"` : '') + '; pages: ' + pages.map((p) => p.title).join(' | '));

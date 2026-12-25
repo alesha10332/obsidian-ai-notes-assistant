@@ -105,7 +105,7 @@ export class ProcessModal extends Modal {
 			void this.generate();
 		};
 
-		this.updateInstructionUi((this.options.format ?? 'checklist') as FormatId);
+		this.updateInstructionUi(this.options.format ?? 'checklist');
 		this.sourceEl.focus();
 	}
 
@@ -338,7 +338,7 @@ export class NotePickerModal extends SuggestModal<NotePickerItem> {
 				.slice()
 				.sort((a, b) => b.stat.mtime - a.stat.mtime)
 				.slice(0, 30)
-				.map((file) => ({ kind: 'file', file }) as NotePickerItem);
+				.map((file): NotePickerItem => ({ kind: 'file', file }));
 		}
 		const ql = q.toLowerCase();
 		const ranked = files
@@ -355,7 +355,7 @@ export class NotePickerModal extends SuggestModal<NotePickerItem> {
 			.filter((x) => x.score > 0)
 			.sort((a, b) => b.score - a.score || b.file.stat.mtime - a.file.stat.mtime)
 			.slice(0, 40)
-			.map((x) => ({ kind: 'file', file: x.file }) as NotePickerItem);
+			.map((x): NotePickerItem => ({ kind: 'file', file: x.file }));
 
 		const exactPath = normalizePath(ql.endsWith('.md') ? q : `${q}.md`).toLowerCase();
 		const exactExists = files.some((f) => f.path.toLowerCase() === exactPath);

@@ -28,7 +28,6 @@ import { embedTexts } from './embeddings';
 import { normalizeBaseUrl } from './ai';
 
 const SECRET_STORAGE_ID = 'ai-notes-assistant-api-key';
-const MAX_STORED_CHAT_MESSAGES = 40;
 
 const SETTING_KEYS: Array<keyof AiNotesSettings> = [
 	'baseUrl',

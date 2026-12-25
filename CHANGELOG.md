@@ -3,6 +3,22 @@
 All notable changes to AI Notes Assistant are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [1.1.1] — 2026-12-25
+
+Fixes from the Obsidian community directory automated review.
+
+### Fixed
+- `manifest.json`: `authorUrl` now points to the GitHub profile (`https://github.com/alesha10332`), not to the plugin repository.
+- Language detection uses the official Obsidian `getLanguage()` API instead of `localStorage` (removes the Local Storage recommendation and works in pop-out windows).
+- Settings migrated from the deprecated `display()` method to the declarative `PluginSettingTab.getSettingDefinitions()` API (Obsidian 1.13+): settings are indexed by Obsidian settings search, controls use native setting definitions (text, number, toggle, dropdown, secret); `minAppVersion` raised to **1.13.2**.
+- Timers use `window.setTimeout` / `window.clearTimeout` and network streaming uses `window.fetch` (pop-out window compatibility; `requestUrl` remains the non-streaming transport).
+- Removed the `:has()` CSS selector (avoids broad selector invalidation).
+- Removed unused `typedError`, unused `MAX_STORED_CHAT_MESSAGES`, and unnecessary type assertions.
+
+### Added
+- ESLint configuration with `eslint-plugin-obsidianmd` (`npm run lint`) and a lint step in CI.
+- Release notes in the GitHub release description.
+
 ## [1.1.0] — 2026-12-25
 
 ### Added

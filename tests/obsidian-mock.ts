@@ -34,3 +34,8 @@ export class MarkdownView {
 export function normalizePath(path: string): string {
 	return path.replace(/\\/g, '/').replace(/\/+/g, '/').replace(/^\/+|\/+$/g, '');
 }
+
+/** Язык Obsidian для detectLocale (в тестах всегда английский). */
+export function getLanguage(): string {
+	return 'en';
+}

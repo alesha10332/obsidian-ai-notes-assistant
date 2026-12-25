@@ -1,8 +1,8 @@
-import { App, Notice, PluginSettingTab, SecretComponent, Setting } from 'obsidian';
+import { App, ButtonComponent, Notice, PluginSettingTab, SettingDefinitionItem, SettingGroupItem } from 'obsidian';
 import type AiNotesPlugin from './main';
-import { checkApiConnection, normalizeBaseUrl } from './ai';
+import { checkApiConnection } from './ai';
 import { t } from './i18n';
-import { errText } from './utils';
+import { clamp, errText } from './utils';
 
 export class AiNotesSettingTab extends PluginSettingTab {
 	private plugin: AiNotesPlugin;
@@ -13,261 +13,170 @@ export class AiNotesSettingTab extends PluginSettingTab {
 		this.plugin = plugin;
 	}
 
-	display(): void {
-		const { containerEl } = this;
-		containerEl.empty();
+	override getControlValue(key: string): unknown {
+		return (this.plugin.settings as unknown as Record<string, unknown>)[key];
+	}
 
-		containerEl.createEl('p', {
-			cls: 'ai-notes-hint',
-			text: t('settings.hint'),
+	override async setControlValue(key: string, value: unknown): Promise<void> {
+		const settings = this.plugin.settings as unknown as Record<string, unknown>;
+		settings[key] = value;
+		const s = this.plugin.settings;
+		const str = typeof value === 'string' ? value : '';
+		if (key === 'temperature') s.temperature = clamp(Number(value), 0, 1);
+		else if (key === 'timeoutSec') s.timeoutSec = Math.round(clamp(Number(value), 5, 600));
+		else if (key === 'contextChars') s.contextChars = Math.round(clamp(Number(value), 2000, 100000));
+		else if (key === 'maxTokens') s.maxTokens = Math.max(0, Math.round(Number(value) || 0));
+		else if (key === 'baseUrl') s.baseUrl = str.trim();
+		else if (key === 'model') s.model = str.trim();
+		else if (key === 'embeddingsModel') s.embeddingsModel = str.trim();
+		else if (key === 'chatExportFolder') s.chatExportFolder = str.trim();
+		else if (key === 'headingTemplate') s.headingTemplate = str.trim();
+		else if (key === 'apiKeySecret') s.apiKeySecret = str.trim();
+		if (key === 'language') {
+			s.language = value === 'ru' || value === 'en' ? value : 'auto';
+			this.plugin.applyLocale();
+		}
+		await this.plugin.saveSettings();
+		if (key === 'language') {
+			window.setTimeout(() => this.update(), 0);
+		}
+	}
+
+	override getSettingDefinitions(): SettingDefinitionItem[] {
+		const group = (heading: string, items: SettingGroupItem[]): SettingDefinitionItem => ({
+			type: 'group',
+			heading,
+			items,
 		});
 
-		// Общие настройки — без заголовка (гайдлайн Obsidian).
-		new Setting(containerEl)
-			.setName(t('settings.baseUrl.name'))
-			.setDesc(t('settings.baseUrl.desc'))
-			.addText((text) =>
-				text
-					.setPlaceholder('https://api.openai.com/v1')
-					.setValue(this.plugin.settings.baseUrl)
-					.onChange(async (value) => {
-						this.plugin.settings.baseUrl = value.trim();
-						await this.plugin.saveSettings();
-					}),
-			);
+		return [
+			{
+				name: t('settings.baseUrl.name'),
+				desc: `${t('settings.baseUrl.desc')}\n\n${t('settings.hint')}`,
+				control: { type: 'text', key: 'baseUrl', placeholder: 'https://api.openai.com/v1' },
+			},
+			{
+				name: t('settings.apiKey.name'),
+				desc: t('settings.apiKey.desc'),
+				control: { type: 'secret', key: 'apiKeySecret' },
+			},
+			{
+				name: t('settings.model.name'),
+				desc: t('settings.model.desc'),
+				control: { type: 'text', key: 'model', placeholder: 'gpt-4o-mini' },
+			},
+			{
+				name: t('settings.language.name'),
+				desc: t('settings.language.desc'),
+				control: {
+					type: 'dropdown',
+					key: 'language',
+					options: {
+						auto: t('settings.language.auto'),
+						ru: t('settings.language.ru'),
+						en: t('settings.language.en'),
+					},
+				},
+			},
+			group(t('settings.section.request'), [
+				{
+					name: t('settings.temperature.name'),
+					desc: t('settings.temperature.desc'),
+					control: { type: 'number', key: 'temperature', min: 0, max: 1, step: 0.1, placeholder: '0.4' },
+				},
+				{
+					name: t('settings.timeout.name'),
+					desc: t('settings.timeout.desc'),
+					control: { type: 'number', key: 'timeoutSec', min: 5, max: 600, step: 5, placeholder: '120' },
+				},
+				{
+					name: t('settings.streaming.name'),
+					desc: t('settings.streaming.desc'),
+					control: { type: 'toggle', key: 'streaming' },
+				},
+				{
+					name: t('settings.sendTemperature.name'),
+					desc: t('settings.sendTemperature.desc'),
+					control: { type: 'toggle', key: 'sendTemperature' },
+				},
+				{
+					name: t('settings.maxTokens.name'),
+					desc: t('settings.maxTokens.desc'),
+					control: { type: 'number', key: 'maxTokens', min: 0, step: 50, placeholder: '0' },
+				},
+				{
+					name: t('settings.contextChars.name'),
+					desc: t('settings.contextChars.desc'),
+					control: { type: 'number', key: 'contextChars', min: 2000, max: 100000, step: 1000, placeholder: '16000' },
+				},
+			]),
+			group(t('settings.section.chat'), [
+				{
+					name: t('settings.saveChatHistory.name'),
+					desc: t('settings.saveChatHistory.desc'),
+					control: { type: 'toggle', key: 'saveChatHistory' },
+				},
+				{
+					name: t('settings.semanticSearch.name'),
+					desc: t('settings.semanticSearch.desc'),
+					control: { type: 'toggle', key: 'semanticSearch' },
+				},
+				{
+					name: t('settings.embeddingsModel.name'),
+					desc: t('settings.embeddingsModel.desc'),
+					control: { type: 'text', key: 'embeddingsModel', placeholder: 'text-embedding-3-small' },
+				},
+				{
+					name: t('settings.exportFolder.name'),
+					desc: t('settings.exportFolder.desc'),
+					control: { type: 'text', key: 'chatExportFolder', placeholder: 'AI Chats' },
+				},
+			]),
+			group(t('settings.section.insert'), [
+				{
+					name: t('settings.addHeading.name'),
+					desc: t('settings.addHeading.desc'),
+					control: { type: 'toggle', key: 'addHeading' },
+				},
+				{
+					name: t('settings.headingTemplate.name'),
+					desc: t('settings.headingTemplate.desc'),
+					control: { type: 'text', key: 'headingTemplate', placeholder: '## AI: {format} — {date}' },
+				},
+			]),
+			group(t('settings.section.check'), [
+				{
+					name: t('settings.check.name'),
+					desc: t('settings.check.desc'),
+					render: (setting) => {
+						setting.addButton((btn) => {
+							btn.setButtonText(t('settings.check.btn')).onClick(() => {
+								void this.testConnection(btn);
+							});
+						});
+					},
+				},
+			]),
+		];
+	}
 
-		new Setting(containerEl)
-			.setName(t('settings.apiKey.name'))
-			.setDesc(t('settings.apiKey.desc'))
-			.addComponent((el) =>
-				new SecretComponent(this.app, el)
-					.setValue(this.plugin.settings.apiKeySecret)
-					.onChange(async (value) => {
-						this.plugin.settings.apiKeySecret = value ?? '';
-						await this.plugin.saveSettings();
-					}),
-			);
-
-		new Setting(containerEl)
-			.setName(t('settings.model.name'))
-			.setDesc(t('settings.model.desc'))
-			.addText((text) =>
-				text
-					.setPlaceholder('gpt-4o-mini')
-					.setValue(this.plugin.settings.model)
-					.onChange(async (value) => {
-						this.plugin.settings.model = value.trim();
-						await this.plugin.saveSettings();
-					}),
-			);
-
-		new Setting(containerEl)
-			.setName(t('settings.language.name'))
-			.setDesc(t('settings.language.desc'))
-			.addDropdown((dd) => {
-				dd.addOption('auto', t('settings.language.auto'));
-				dd.addOption('ru', t('settings.language.ru'));
-				dd.addOption('en', t('settings.language.en'));
-				dd.setValue(this.plugin.settings.language);
-				dd.onChange(async (value) => {
-					this.plugin.settings.language = value === 'ru' || value === 'en' ? value : 'auto';
-					this.plugin.applyLocale();
-					await this.plugin.saveSettings();
-					this.display();
-				});
-			});
-
-		new Setting(containerEl).setName(t('settings.section.request')).setHeading();
-
-		new Setting(containerEl)
-			.setName(t('settings.temperature.name'))
-			.setDesc(t('settings.temperature.desc'))
-			.addText((text) => {
-				text.inputEl.type = 'number';
-				text.inputEl.min = '0';
-				text.inputEl.max = '1';
-				text.inputEl.step = '0.1';
-				text.setValue(String(this.plugin.settings.temperature)).onChange(async (value) => {
-					const parsed = Number(value.replace(',', '.'));
-					this.plugin.settings.temperature = Number.isFinite(parsed) ? Math.min(1, Math.max(0, parsed)) : 0.4;
-					await this.plugin.saveSettings();
-				});
-			});
-
-		new Setting(containerEl)
-			.setName(t('settings.timeout.name'))
-			.setDesc(t('settings.timeout.desc'))
-			.addText((text) => {
-				text.inputEl.type = 'number';
-				text.inputEl.min = '5';
-				text.inputEl.max = '600';
-				text.inputEl.step = '5';
-				text.setValue(String(this.plugin.settings.timeoutSec)).onChange(async (value) => {
-					const parsed = Number(value.replace(',', '.'));
-					this.plugin.settings.timeoutSec = Number.isFinite(parsed) ? Math.round(Math.min(600, Math.max(5, parsed))) : 120;
-					await this.plugin.saveSettings();
-				});
-			});
-
-		new Setting(containerEl)
-			.setName(t('settings.streaming.name'))
-			.setDesc(t('settings.streaming.desc'))
-			.addToggle((toggle) =>
-				toggle.setValue(this.plugin.settings.streaming).onChange(async (value) => {
-					this.plugin.settings.streaming = value;
-					await this.plugin.saveSettings();
-				}),
-			);
-
-		new Setting(containerEl)
-			.setName(t('settings.sendTemperature.name'))
-			.setDesc(t('settings.sendTemperature.desc'))
-			.addToggle((toggle) =>
-				toggle.setValue(this.plugin.settings.sendTemperature).onChange(async (value) => {
-					this.plugin.settings.sendTemperature = value;
-					await this.plugin.saveSettings();
-				}),
-			);
-
-		new Setting(containerEl)
-			.setName(t('settings.maxTokens.name'))
-			.setDesc(t('settings.maxTokens.desc'))
-			.addText((text) => {
-				text.inputEl.type = 'number';
-				text.inputEl.min = '0';
-				text.inputEl.step = '50';
-				text.setValue(String(this.plugin.settings.maxTokens)).onChange(async (value) => {
-					const parsed = Number(value.replace(',', '.'));
-					this.plugin.settings.maxTokens = Number.isFinite(parsed) ? Math.max(0, Math.round(parsed)) : 0;
-					await this.plugin.saveSettings();
-				});
-			});
-
-		new Setting(containerEl)
-			.setName(t('settings.contextChars.name'))
-			.setDesc(t('settings.contextChars.desc'))
-			.addText((text) => {
-				text.inputEl.type = 'number';
-				text.inputEl.min = '2000';
-				text.inputEl.max = '100000';
-				text.inputEl.step = '1000';
-				text.setValue(String(this.plugin.settings.contextChars)).onChange(async (value) => {
-					const parsed = Number(value.replace(',', '.'));
-					this.plugin.settings.contextChars = Number.isFinite(parsed) ? Math.round(Math.min(100000, Math.max(2000, parsed))) : 16000;
-					await this.plugin.saveSettings();
-				});
-			});
-
-		new Setting(containerEl).setName(t('settings.section.chat')).setHeading();
-
-		new Setting(containerEl)
-			.setName(t('settings.saveChatHistory.name'))
-			.setDesc(t('settings.saveChatHistory.desc'))
-			.addToggle((toggle) =>
-				toggle.setValue(this.plugin.settings.saveChatHistory).onChange(async (value) => {
-					this.plugin.settings.saveChatHistory = value;
-					if (!value) {
-						// Сразу убираем сохранённую историю из data.json.
-						await this.plugin.saveSettings();
-					} else {
-						await this.plugin.persistChatHistory();
-					}
-				}),
-			);
-
-		new Setting(containerEl)
-			.setName(t('settings.semanticSearch.name'))
-			.setDesc(t('settings.semanticSearch.desc'))
-			.addToggle((toggle) =>
-				toggle.setValue(this.plugin.settings.semanticSearch).onChange(async (value) => {
-					this.plugin.settings.semanticSearch = value;
-					await this.plugin.saveSettings();
-				}),
-			);
-
-		new Setting(containerEl)
-			.setName(t('settings.embeddingsModel.name'))
-			.setDesc(t('settings.embeddingsModel.desc'))
-			.addText((text) =>
-				text
-					.setPlaceholder('text-embedding-3-small')
-					.setValue(this.plugin.settings.embeddingsModel)
-					.onChange(async (value) => {
-						this.plugin.settings.embeddingsModel = value.trim();
-						await this.plugin.saveSettings();
-					}),
-			);
-
-		new Setting(containerEl)
-			.setName(t('settings.exportFolder.name'))
-			.setDesc(t('settings.exportFolder.desc'))
-			.addText((text) =>
-				text
-					.setPlaceholder('AI Chats')
-					.setValue(this.plugin.settings.chatExportFolder)
-					.onChange(async (value) => {
-						this.plugin.settings.chatExportFolder = value.trim();
-						await this.plugin.saveSettings();
-					}),
-			);
-
-		new Setting(containerEl).setName(t('settings.section.insert')).setHeading();
-
-		new Setting(containerEl)
-			.setName(t('settings.addHeading.name'))
-			.setDesc(t('settings.addHeading.desc'))
-			.addToggle((toggle) =>
-				toggle.setValue(this.plugin.settings.addHeading).onChange(async (value) => {
-					this.plugin.settings.addHeading = value;
-					await this.plugin.saveSettings();
-				}),
-			);
-
-		new Setting(containerEl)
-			.setName(t('settings.headingTemplate.name'))
-			.setDesc(t('settings.headingTemplate.desc'))
-			.addText((text) => {
-				text.inputEl.classList.add('ai-notes-template-input');
-				text
-					.setPlaceholder('## AI: {format} — {date}')
-					.setValue(this.plugin.settings.headingTemplate)
-					.onChange(async (value) => {
-						this.plugin.settings.headingTemplate = value.trim();
-						await this.plugin.saveSettings();
-					});
-			});
-
-		new Setting(containerEl).setName(t('settings.section.check')).setHeading();
-
-		new Setting(containerEl)
-			.setName(t('settings.check.name'))
-			.setDesc(t('settings.check.desc'))
-			.addButton((btn) => {
-				btn.setButtonText(t('settings.check.btn')).onClick(async () => {
-					if (this.checking) return;
-					this.checking = true;
-					btn.setDisabled(true);
-					btn.setButtonText(t('settings.check.checking'));
-					try {
-						await checkApiConnection(this.plugin.getAiConfig());
-						btn.setButtonText(t('settings.check.ok'));
-					} catch (e) {
-						btn.setButtonText(t('settings.check.error'));
-						new Notice(t('settings.check.failed', { err: errText(e) }));
-					} finally {
-						this.checking = false;
-						btn.setDisabled(false);
-						window.setTimeout(() => {
-							if (btn.buttonEl.isConnected) btn.setButtonText(t('settings.check.btn'));
-						}, 2500);
-					}
-				});
-			});
-
-		// Валидация URL, чтобы пользователь сразу видел опечатку.
-		const base = normalizeBaseUrl(this.plugin.settings.baseUrl);
-		if (base && !/^https?:\/\//i.test(base)) {
-			containerEl.createDiv({ cls: 'ai-notes-error', text: t('settings.invalidUrl') });
+	private async testConnection(btn: ButtonComponent): Promise<void> {
+		if (this.checking) return;
+		this.checking = true;
+		btn.setDisabled(true);
+		btn.setButtonText(t('settings.check.checking'));
+		try {
+			await checkApiConnection(this.plugin.getAiConfig());
+			btn.setButtonText(t('settings.check.ok'));
+		} catch (e) {
+			btn.setButtonText(t('settings.check.error'));
+			new Notice(t('settings.check.failed', { err: errText(e) }));
+		} finally {
+			this.checking = false;
+			btn.setDisabled(false);
+			window.setTimeout(() => {
+				if (btn.buttonEl.isConnected) btn.setButtonText(t('settings.check.btn'));
+			}, 2500);
 		}
 	}
 }

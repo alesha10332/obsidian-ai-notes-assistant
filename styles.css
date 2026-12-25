@@ -128,9 +128,6 @@
 	width: 100%;
 	min-width: 0;
 }
-.ai-notes-modal .setting-item:has(.ai-notes-template-input) .setting-item-control {
-	flex: 1 1 260px;
-}
 
 .ai-notes-suggest-title {
 	font-weight: 600;

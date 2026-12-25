@@ -1,6 +1,6 @@
 {
     "name":  "obsidian-ai-notes-assistant",
-    "version":  "1.1.0",
+    "version":  "1.1.1",
     "description":  "AI Notes Assistant - Obsidian plugin: turn selected text into checklists, ideas or summaries and append to a chosen note, plus chat over your notes via any OpenAI-compatible API.",
     "private":  true,
     "scripts":  {
@@ -11,7 +11,8 @@
                     "test:watch":  "vitest",
                     "package":  "node scripts/package.mjs",
                     "build:e2e":  "node tests/e2e/build.mjs",
-                    "test:e2e":  "node tests/e2e/build.mjs \u0026\u0026 playwright test"
+                    "test:e2e":  "node tests/e2e/build.mjs \u0026\u0026 playwright test",
+                    "lint":  "eslint src manifest.json package.json"
                 },
     "license":  "MIT",
     "engines":  {
@@ -21,9 +22,12 @@
                             "@playwright/test":  "^1.66.1",
                             "@types/node":  "^22.0.0",
                             "esbuild":  "^0.28.2",
+                            "eslint":  "^9.39.5",
+                            "eslint-plugin-obsidianmd":  "^0.6.0",
                             "obsidian":  "^1.16.0",
                             "tslib":  "^2.8.0",
                             "typescript":  "^5.9.0",
+                            "typescript-eslint":  "^8.77.0",
                             "vitest":  "^5.1.2"
                         },
     "dependencies":  {

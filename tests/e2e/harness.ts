@@ -2,7 +2,6 @@ import AiNotesPlugin from '../../src/main';
 import { createMockApp, augmentDom } from './mock-obsidian';
 
 augmentDom();
-window.localStorage.setItem('language', 'en');
 
 const app = createMockApp({
 	'Inbox.md': '# Inbox\n\nExisting content.\n',

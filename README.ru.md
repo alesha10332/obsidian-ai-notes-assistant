@@ -9,7 +9,7 @@
 
 - [English README](README.md)
 - Лицензия: MIT
-- Требуется Obsidian **1.11.4+** (проверено на 1.16.2); для прямого API — desktop и mobile. Мост OpenCode — только desktop и опционально.
+- Требуется Obsidian **1.13.2+** (проверено на 1.16.2); для прямого API — desktop и mobile. Мост OpenCode — только desktop и опционально.
 
 ---
 

@@ -9,7 +9,7 @@ Works with **any OpenAI-compatible API** (OpenAI, OpenRouter, DeepSeek, Ollama, 
 
 - [Русская версия README](README.ru.md)
 - License: MIT
-- Requires Obsidian **1.11.4+** (tested on 1.16.2); desktop and mobile for direct API mode. The OpenCode bridge is desktop-only and optional.
+- Requires Obsidian **1.13.2+** (tested on 1.16.2); desktop and mobile for direct API mode. The OpenCode bridge is desktop-only and optional.
 
 ---
 

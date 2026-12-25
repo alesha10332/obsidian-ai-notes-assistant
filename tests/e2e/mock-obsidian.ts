@@ -201,6 +201,11 @@ class MockVault {
 	}
 }
 
+/** Язык интерфейса Obsidian (для detectLocale в E2E). */
+export function getLanguage(): string {
+	return 'en';
+}
+
 export class MarkdownView {
 	file: TFile | null = null;
 	containerEl: HTMLElement;

@@ -80,12 +80,6 @@ function apiStatusError(status: number, message: string): Error {
 	return new AiApiError(t('ai.error.apiStatus', { status, msg: message || '—' }) + hint);
 }
 
-function typedError(error: unknown, timedOut: boolean, timeoutSec: number, externalAborted: boolean): Error {
-	if (externalAborted) return new AiCancelledError();
-	if (timedOut) return new AiTimeoutError(timeoutSec);
-	return error instanceof Error ? error : new Error(String(error));
-}
-
 function contentFromValue(content: unknown): string {
 	if (typeof content === 'string') return content;
 	if (Array.isArray(content)) {
@@ -188,7 +182,7 @@ function parseSseText(text: string, onDelta?: (delta: string, full: string) => v
 		const payload = line.slice(5).trim();
 		if (!payload || payload === '[DONE]') continue;
 		try {
-			const chunk = JSON.parse(payload);
+			const chunk: unknown = JSON.parse(payload);
 			const delta = extractDeltaContent(chunk);
 			if (delta) {
 				full += delta;
@@ -211,7 +205,7 @@ async function requestViaRequestUrl(
 ): Promise<string> {
 	const timeoutSec = Math.max(1, Math.round(timeoutMs / 1000));
 	const nonStreamBody = { ...body, stream: false };
-	let timeoutId: ReturnType<typeof setTimeout> | undefined;
+	let timeoutId: number | undefined;
 	let abortHandler: (() => void) | undefined;
 	let timedOut = false;
 	try {
@@ -225,7 +219,7 @@ async function requestViaRequestUrl(
 		const guards: Promise<never>[] = [];
 		guards.push(
 			new Promise<never>((_, reject) => {
-				timeoutId = setTimeout(() => {
+				timeoutId = window.setTimeout(() => {
 					timedOut = true;
 					reject(new AiTimeoutError(timeoutSec));
 				}, timeoutMs);
@@ -270,7 +264,7 @@ async function requestViaRequestUrl(
 		if (timedOut) throw new AiTimeoutError(timeoutSec);
 		throw new Error(t('ai.error.connectFailed', { url: baseUrl, err: errText(e) }));
 	} finally {
-		if (timeoutId) clearTimeout(timeoutId);
+		if (timeoutId) window.clearTimeout(timeoutId);
 		if (abortHandler) options.signal?.removeEventListener('abort', abortHandler);
 	}
 }
@@ -301,7 +295,7 @@ export async function chatCompletion(
 	const controller = new AbortController();
 	let timedOut = false;
 	let externalAborted = false;
-	const timer = setTimeout(() => {
+	const timer = window.setTimeout(() => {
 		timedOut = true;
 		controller.abort();
 	}, timeoutMs);
@@ -312,13 +306,15 @@ export async function chatCompletion(
 	options.signal?.addEventListener('abort', onExternalAbort, { once: true });
 
 	try {
-		if (typeof fetch !== 'function') {
+		if (typeof window.fetch !== 'function') {
 			return await requestViaRequestUrl(baseUrl, url, headers, body, timeoutMs, options);
 		}
 		let resp: Response | null = null;
 		let fetchError: unknown = null;
 		try {
-			resp = await fetch(url, {
+			// fetch нужен для потокового SSE и отмены через AbortController;
+			// requestUrl в Obsidian не поддерживает ни стриминг, ни отмену.
+			resp = await window.fetch(url, {
 				method: 'POST',
 				headers,
 				body: JSON.stringify(body),
@@ -367,7 +363,7 @@ export async function chatCompletion(
 			throw e instanceof Error ? e : new Error(errText(e));
 		}
 	} finally {
-		clearTimeout(timer);
+		window.clearTimeout(timer);
 		options.signal?.removeEventListener('abort', onExternalAbort);
 	}
 }

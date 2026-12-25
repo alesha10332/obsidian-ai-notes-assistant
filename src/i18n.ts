@@ -1,12 +1,14 @@
+import { getLanguage } from 'obsidian';
+
 export type Locale = 'ru' | 'en';
 
 let currentLocale: Locale = 'ru';
 
-/** Язык интерфейса Obsidian хранится в localStorage ('ru', 'en', ...). */
+/** Язык интерфейса Obsidian через официальный API getLanguage(). */
 export function detectLocale(): Locale {
 	try {
-		const stored = window.localStorage.getItem('language');
-		if (stored) return stored.toLowerCase().startsWith('ru') ? 'ru' : 'en';
+		const lang = getLanguage();
+		if (lang) return lang.toLowerCase().startsWith('ru') ? 'ru' : 'en';
 	} catch {
 		// ignore
 	}
