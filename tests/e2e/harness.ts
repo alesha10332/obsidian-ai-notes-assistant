@@ -13,8 +13,8 @@ const app = createMockApp({
 const manifest = {
 	id: 'ai-notes-assistant',
 	name: 'AI Notes Assistant',
-	version: '1.1.0',
-	minAppVersion: '1.11.4',
+	version: '1.2.0',
+	minAppVersion: '1.13.2',
 };
 
 const plugin = new AiNotesPlugin(app, manifest as never);

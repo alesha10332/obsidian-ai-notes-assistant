@@ -5,6 +5,7 @@ import { ChatContextMode } from './types';
 import { t } from './i18n';
 import { clamp, truncateText } from './utils';
 import { cosineSimilarity } from './embeddings';
+import { extractWikiLinks } from './audit';
 
 export interface RetrievedNote {
 	path: string;
@@ -27,6 +28,8 @@ export interface SearchOptions {
 	semanticWeight?: number;
 	/** Ключ модели эмбеддингов для кэша (например, baseUrl|model). */
 	embeddingCacheKey?: string;
+	/** Ограничение области поиска: true — учитывать заметку по пути (id файла с .md). */
+	filter?: (filePath: string) => boolean;
 }
 
 const STOP_WORDS = new Set([
@@ -192,7 +195,10 @@ export class VaultIndex {
 		const q = (query ?? '').trim();
 		if (!q || tokenizeQuery(q).length === 0) return [];
 		await this.sync(app);
-		const lexical = this.mini.search(q);
+		const filter = options.filter;
+		const lexical = filter
+			? this.mini.search(q, { filter: (result) => filter(String(result.id)) })
+			: this.mini.search(q);
 		if (lexical.length === 0) return [];
 		const limit = options.embedder ? Math.max(maxNotes * 3, 12) : maxNotes;
 		const candidates = lexical.slice(0, limit).map((r) => {
@@ -262,10 +268,139 @@ export async function retrieveNotes(
 	return index.search(app, query, maxNotes, excerptChars);
 }
 
+export interface RelatedNote {
+	path: string;
+	title: string;
+	content: string;
+	/** Уровень ссылки: 1 — прямая ссылка из исходной заметки, 2 — ссылка из ссылки и т. д. */
+	depth: number;
+}
+
+interface LinkFile {
+	path: string;
+	basename: string;
+}
+
+function normalizeLinkTarget(target: string): string {
+	return (target ?? '')
+		.trim()
+		.replace(/\\/g, '/')
+		.replace(/^\.\/+/, '')
+		.replace(/^\/+/, '')
+		.replace(/\.md$/i, '');
+}
+
+/** Разрешает цель [[вики-ссылки]] в путь Markdown-заметки (без учёта регистра). */
+export function resolveWikiLinkPath(target: string, files: LinkFile[], sourcePath: string): string | null {
+	const clean = normalizeLinkTarget(target);
+	if (!clean) return null;
+	const lower = clean.toLowerCase();
+	const byPath = new Map(files.map((f) => [f.path.toLowerCase().replace(/\.md$/i, ''), f.path]));
+	const byBasename = new Map<string, string>();
+	for (const f of files) {
+		const key = f.basename.toLowerCase();
+		if (!byBasename.has(key)) byBasename.set(key, f.path);
+	}
+	if (lower.includes('/')) {
+		if (lower.startsWith('../') || lower.startsWith('./')) {
+			const baseDir = sourcePath.includes('/') ? sourcePath.slice(0, sourcePath.lastIndexOf('/')) : '';
+			const segments = `${baseDir}/${clean}`.split('/');
+			const resolved: string[] = [];
+			for (const seg of segments) {
+				if (!seg || seg === '.') continue;
+				if (seg === '..') resolved.pop();
+				else resolved.push(seg);
+			}
+			const key = resolved.join('/').toLowerCase();
+			return byPath.get(key) ?? null;
+		}
+		const exact = byPath.get(lower);
+		if (exact) return exact;
+		const suffix = `/${lower}`;
+		for (const [key, original] of byPath) {
+			if (key.endsWith(suffix)) return original;
+		}
+		return null;
+	}
+	// Ссылка по имени: сначала ищем рядом с исходной заметкой, затем по всему хранилищу.
+	const sourceDir = sourcePath.includes('/') ? sourcePath.slice(0, sourcePath.lastIndexOf('/')) : '';
+	if (sourceDir) {
+		const local = byPath.get(`${sourceDir}/${lower}`.toLowerCase());
+		if (local) return local;
+	}
+	return byBasename.get(lower) ?? null;
+}
+
+/**
+ * Собирает связанные заметки по вики-ссылкам в ширину до глубины depth (0–3).
+ * Исходные заметки в результат не входят; читаются только Markdown-файлы хранилища.
+ */
+export async function collectRelatedNotes(
+	app: App,
+	startFiles: Array<{ path: string; basename?: string }>,
+	depth: number,
+	maxNotes = 6,
+): Promise<RelatedNote[]> {
+	const levels = Math.max(0, Math.min(3, Math.floor(Number.isFinite(depth) ? depth : 0)));
+	const limit = Math.max(0, Math.min(20, Math.floor(Number.isFinite(maxNotes) ? maxNotes : 6)));
+	if (levels === 0 || limit === 0) return [];
+	const fileObjs = new Map<string, TFile>();
+	const files: LinkFile[] = [];
+	for (const file of app.vault.getMarkdownFiles()) {
+		fileObjs.set(file.path, file);
+		files.push({ path: file.path, basename: file.basename });
+	}
+	const contents = new Map<string, string>();
+	const readContent = async (path: string): Promise<string> => {
+		if (contents.has(path)) return contents.get(path) ?? '';
+		const tf = fileObjs.get(path);
+		let content = '';
+		if (tf) {
+			try {
+				content = await app.vault.cachedRead(tf);
+			} catch {
+				content = '';
+			}
+		}
+		contents.set(path, content);
+		return content;
+	};
+	const visited = new Set<string>(startFiles.map((f) => f.path));
+	const related: RelatedNote[] = [];
+	let frontier = startFiles.map((f) => f.path);
+	for (let level = 1; level <= levels && related.length < limit && frontier.length > 0; level++) {
+		const next: string[] = [];
+		for (const source of frontier) {
+			const content = await readContent(source);
+			for (const link of extractWikiLinks(content)) {
+				const target = resolveWikiLinkPath(link, files, source);
+				if (!target || visited.has(target)) continue;
+				visited.add(target);
+				const tf = fileObjs.get(target);
+				const title = tf?.basename ?? target.split('/').pop() ?? target;
+				related.push({ path: target, title, content: await readContent(target), depth: level });
+				next.push(target);
+				if (related.length >= limit) break;
+			}
+			if (related.length >= limit) break;
+		}
+		frontier = next;
+	}
+	return related;
+}
+
 export interface ChatContextOptions extends SearchOptions {
 	index?: VaultIndex;
 	/** Максимум символов контекста, отправляемых в модель. */
 	maxContextChars?: number;
+	/** Глубина обхода связанных заметок по вики-ссылкам (0 — не добавлять связанные). */
+	relatedDepth?: number;
+	/** Максимум связанных заметок, добавляемых в контекст. */
+	relatedMaxNotes?: number;
+}
+
+function relatedBlock(note: RelatedNote, maxChars: number): string {
+	return `${t('retrieval.relatedNoteHeader', { name: note.title, path: note.path, depth: note.depth })}\n\n${truncateText(note.content.trim() || '—', maxChars)}`;
 }
 
 /** Готовит контекст для чата в зависимости от выбранного режима. */
@@ -283,9 +418,23 @@ export async function buildChatContext(
 		const file = fallbackView?.file ?? app.workspace.getActiveFile();
 		if (!file || file.extension !== 'md') return { context: '', sources: [] };
 		const content = await app.vault.cachedRead(file);
+		const header = t('retrieval.currentNote', { name: file.basename, path: file.path });
+		const blocks = [`${header}\n\n${content.trim() || '—'}`];
+		const relatedDepth = options.relatedDepth ?? 0;
+		const related =
+			relatedDepth > 0
+				? await collectRelatedNotes(
+						app,
+						[{ path: file.path, basename: file.basename }],
+						relatedDepth,
+						options.relatedMaxNotes ?? 6,
+					)
+				: [];
+		const perRelated = Math.max(400, Math.floor(maxChars / Math.max(1, related.length + 1)));
+		for (const note of related) blocks.push(relatedBlock(note, perRelated));
 		return {
-			context: `${t('retrieval.currentNote', { name: file.basename, path: file.path })}\n\n${truncateText(content, maxChars)}`,
-			sources: [file.path.replace(/\.md$/i, '')],
+			context: truncateText(blocks.join('\n\n---\n\n'), maxChars),
+			sources: [file.path.replace(/\.md$/i, ''), ...related.map((n) => n.path.replace(/\.md$/i, ''))],
 		};
 	}
 
@@ -311,11 +460,26 @@ export async function buildChatContext(
 		embedder: options.embedder,
 		semanticWeight: options.semanticWeight,
 		embeddingCacheKey: options.embeddingCacheKey,
+		filter: options.filter,
 	});
 	if (notes.length === 0) return { context: t('retrieval.nothingFound'), sources: [] };
 	const blocks = notes.map(
 		(n) => `${t('retrieval.noteHeader', { name: n.title, path: n.path })}\n\n${n.text}`,
 	);
+	const relatedDepth = options.relatedDepth ?? 0;
+	const related =
+		relatedDepth > 0
+			? await collectRelatedNotes(
+					app,
+					notes.map((n) => ({ path: `${n.path}.md` })),
+					relatedDepth,
+					options.relatedMaxNotes ?? 6,
+				)
+			: [];
+	if (related.length > 0) {
+		const perRelated = Math.max(400, Math.floor(maxChars / Math.max(1, notes.length + related.length)));
+		for (const note of related) blocks.push(relatedBlock(note, perRelated));
+	}
 	const context = truncateText(blocks.join('\n\n---\n\n'), maxChars);
-	return { context, sources: notes.map((n) => n.path) };
+	return { context, sources: [...notes.map((n) => n.path), ...related.map((n) => n.path.replace(/\.md$/i, ''))] };
 }

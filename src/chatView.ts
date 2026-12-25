@@ -2,6 +2,8 @@ import { ItemView, MarkdownRenderer, Modal, Notice, TFile, WorkspaceLeaf, setIco
 import type AiNotesPlugin from './main';
 import { AiCancelledError, buildChatMessages, chatCompletion, normalizeBaseUrl } from './ai';
 import { buildChatContext } from './retrieval';
+import { resolveChatScope } from './scope';
+import { imageFromClipboard, readImageFile } from './image';
 import { ChatContextMode, ChatMessage } from './types';
 import { buildInsertBlock, errText, wikiLinkForPath } from './utils';
 import { t } from './i18n';
@@ -64,6 +66,11 @@ export class AiChatView extends ItemView {
 	private sessionSelect!: HTMLSelectElement;
 	private templateSelect!: HTMLSelectElement;
 	private contextHintEl!: HTMLElement;
+	private scopeInput!: HTMLInputElement;
+	private localBadge!: HTMLElement;
+	private imageInputEl: HTMLInputElement | null = null;
+	private imagePreviewEl!: HTMLElement;
+	private pendingImage: string | null = null;
 	private busy = false;
 	private hintTimer: number | null = null;
 	private abortController: AbortController | null = null;
@@ -129,12 +136,24 @@ export class AiChatView extends ItemView {
 			this.mode = this.modeSelect.value as ChatContextMode;
 			this.updateContextHint();
 		};
+		this.scopeInput = root.createEl('input', {
+			cls: 'ai-chat-scope',
+			attr: {
+				type: 'text',
+				placeholder: t('chat.scopePlaceholder'),
+				'aria-label': t('chat.scopeAria'),
+			},
+		});
+		this.scopeInput.type = 'text';
+		this.scopeInput.addEventListener('input', () => this.updateContextHintSoon());
 		this.contextHintEl = root.createDiv({ cls: 'ai-chat-context-hint' });
+		this.localBadge = root.createDiv({ cls: 'ai-chat-local-badge', text: t('chat.localBadge') });
 
 		this.messagesEl = root.createDiv({ cls: 'ai-chat-messages' });
 
 		const composer = root.createDiv({ cls: 'ai-chat-composer' });
-		this.templateSelect = composer.createEl('select', { cls: 'ai-chat-template-select' });
+		const composerTools = composer.createDiv({ cls: 'ai-chat-composer-tools' });
+		this.templateSelect = composerTools.createEl('select', { cls: 'ai-chat-template-select' });
 		const placeholderOpt = this.templateSelect.createEl('option', { text: t('chat.template.placeholder') });
 		placeholderOpt.value = '';
 		for (const tpl of getTemplates()) {
@@ -149,6 +168,23 @@ export class AiChatView extends ItemView {
 			}
 			this.templateSelect.value = '';
 		};
+		const attachBtn = composerTools.createEl('button', {
+			cls: 'ai-chat-image-attach',
+			attr: { type: 'button', title: t('chat.imageAttach'), 'aria-label': t('chat.imageAttach') },
+		});
+		setIcon(attachBtn, 'image');
+		attachBtn.onclick = () => this.imageInputEl?.click();
+		this.imageInputEl = composerTools.createEl('input', {
+			cls: 'ai-chat-image-input',
+			attr: { type: 'file', accept: 'image/png,image/jpeg,image/webp,image/gif' },
+		});
+		this.imageInputEl.type = 'file';
+		this.imageInputEl.onchange = () => {
+			const file = this.imageInputEl?.files?.[0];
+			if (file) void this.applyChatImageFile(file);
+			if (this.imageInputEl) this.imageInputEl.value = '';
+		};
+		this.imagePreviewEl = composer.createDiv({ cls: 'ai-chat-image-preview' });
 		this.inputEl = composer.createEl('textarea', { cls: 'ai-chat-input' });
 		this.inputEl.rows = 3;
 		this.inputEl.placeholder = t('chat.placeholder');
@@ -157,6 +193,12 @@ export class AiChatView extends ItemView {
 				evt.preventDefault();
 				void this.send();
 			}
+		});
+		this.inputEl.addEventListener('paste', (evt: ClipboardEvent) => {
+			const file = imageFromClipboard(evt.clipboardData);
+			if (!file) return;
+			evt.preventDefault();
+			void this.applyChatImageFile(file);
 		});
 		this.sendBtn = composer.createEl('button', { cls: 'mod-cta ai-chat-send', text: t('chat.send') });
 		this.sendBtn.onclick = () => {
@@ -297,6 +339,37 @@ export class AiChatView extends ItemView {
 		void this.send();
 	}
 
+	private async applyChatImageFile(file: File): Promise<void> {
+		try {
+			const dataUrl = await readImageFile(file);
+			this.pendingImage = dataUrl;
+			this.renderChatImagePreview();
+		} catch (e) {
+			new Notice(errText(e));
+		}
+	}
+
+	private renderChatImagePreview(): void {
+		if (!this.imagePreviewEl) return;
+		this.imagePreviewEl.empty();
+		if (!this.pendingImage) return;
+		this.imagePreviewEl.addClass('is-active');
+		const img = this.imagePreviewEl.createEl('img', { cls: 'ai-chat-image-thumb' });
+		img.src = this.pendingImage;
+		img.alt = t('modal.image.alt');
+		const removeBtn = this.imagePreviewEl.createEl('button', {
+			cls: 'ai-chat-image-remove',
+			text: t('chat.imageRemove'),
+			attr: { type: 'button' },
+		});
+		removeBtn.onclick = () => this.clearPendingImage();
+	}
+
+	private clearPendingImage(): void {
+		this.pendingImage = null;
+		this.renderChatImagePreview();
+	}
+
 	private updateContextHintSoon(): void {
 		if (this.hintTimer !== null) window.clearTimeout(this.hintTimer);
 		this.hintTimer = window.setTimeout(() => {
@@ -307,8 +380,11 @@ export class AiChatView extends ItemView {
 
 	private contextHintText(): string {
 		const view = this.plugin.getMarkdownViewForContext();
+		const depth = this.plugin.settings.linkDepth;
+		const relatedSuffix = depth > 0 ? t('chat.hint.related', { depth }) : '';
 		if (this.mode === 'current') {
-			return view?.file ? t('chat.hint.current', { name: view.file.basename }) : t('chat.hint.noNote');
+			const base = view?.file ? t('chat.hint.current', { name: view.file.basename }) : t('chat.hint.noNote');
+			return view?.file ? base + relatedSuffix : base;
 		}
 		if (this.mode === 'selection') {
 			const len = view?.editor.getSelection()?.trim().length ?? 0;
@@ -320,10 +396,20 @@ export class AiChatView extends ItemView {
 		}
 		if (this.mode === 'vault') {
 			const count = this.app.vault.getMarkdownFiles().length;
-			if (this.plugin.settings.semanticSearch && this.plugin.settings.embeddingsModel.trim()) {
-				return t('chat.hint.vaultSemantic', { n: count });
+			const semantic = this.plugin.settings.semanticSearch && this.plugin.settings.embeddingsModel.trim();
+			const scope = this.scopeInput?.value.trim() ?? '';
+			if (scope) {
+				return (
+					t(semantic ? 'chat.hint.vaultScopedSemantic' : 'chat.hint.vaultScoped', {
+						n: count,
+						scope,
+					}) + relatedSuffix
+				);
 			}
-			return t('chat.hint.vault', { n: count });
+			if (semantic) {
+				return t('chat.hint.vaultSemantic', { n: count }) + relatedSuffix;
+			}
+			return t('chat.hint.vault', { n: count }) + relatedSuffix;
 		}
 		return t('chat.hint.none');
 	}
@@ -331,6 +417,8 @@ export class AiChatView extends ItemView {
 	private updateContextHint(): void {
 		if (!this.contextHintEl) return;
 		this.contextHintEl.setText(this.contextHintText());
+		if (this.scopeInput) this.scopeInput.toggleClass('is-hidden', this.mode !== 'vault');
+		if (this.localBadge) this.localBadge.toggleClass('is-hidden', !this.plugin.settings.localOnly);
 	}
 
 	private scrollToBottom(): void {
@@ -402,19 +490,25 @@ export class AiChatView extends ItemView {
 
 	private async send(): Promise<void> {
 		if (this.busy) return;
-		const text = this.inputEl.value.trim();
-		if (!text) return;
+		const typed = this.inputEl.value.trim();
+		const imageForRequest = this.pendingImage;
+		if (!typed && !imageForRequest) return;
+		const text = typed || t('chat.imageOnlyPrompt');
 		if (!normalizeBaseUrl(this.plugin.settings.baseUrl)) {
 			new Notice(t('chat.noApiUrl'));
 			return;
 		}
 
 		this.inputEl.value = '';
+		this.clearPendingImage();
 		this.busy = true;
 		this.setBusyUi(true);
 
 		const session = this.plugin.activeSession;
-		const userMsg: ChatMessage = { role: 'user', content: text };
+		const userMsg: ChatMessage = {
+			role: 'user',
+			content: imageForRequest ? `${text}\n\n[${t('chat.imageLabel')}]` : text,
+		};
 		this.plugin.appendChatMessage(userMsg);
 		this.renderSessionSelect();
 		this.renderMessages();
@@ -435,7 +529,18 @@ export class AiChatView extends ItemView {
 		let sources: string[] = [];
 
 		try {
+			const scopeRaw = this.mode === 'vault' ? (this.scopeInput?.value.trim() ?? '') : '';
+			let scopeFilter: ((filePath: string) => boolean) | undefined;
+			if (scopeRaw) {
+				try {
+					const resolved = await resolveChatScope(this.app, scopeRaw);
+					scopeFilter = resolved.filter;
+				} catch {
+					scopeFilter = undefined;
+				}
+			}
 			const embedder = this.plugin.getEmbedder();
+			const relatedDepth = this.plugin.settings.linkDepth;
 			const ctx = await buildChatContext(
 				this.app,
 				this.mode,
@@ -446,6 +551,9 @@ export class AiChatView extends ItemView {
 					maxContextChars: this.plugin.settings.contextChars,
 					embedder,
 					embeddingCacheKey: embedder ? this.plugin.getEmbeddingCacheKey() : undefined,
+					filter: scopeFilter,
+					relatedDepth,
+					relatedMaxNotes: 6,
 				},
 			);
 			sources = ctx.sources;
@@ -456,6 +564,7 @@ export class AiChatView extends ItemView {
 				userText: text,
 				contextBlock: ctx.context,
 				historyBudgetChars: 8000,
+				imageDataUrl: imageForRequest ?? undefined,
 			});
 			const answer = await chatCompletion(this.plugin.getAiConfig(), messages, {
 				signal,

@@ -1,5 +1,5 @@
 import { requestUrl } from 'obsidian';
-import { apiHeaders, extractApiError, normalizeBaseUrl } from './ai';
+import { apiHeaders, assertAllowedUrl, extractApiError, normalizeBaseUrl } from './ai';
 import { t } from './i18n';
 
 export interface EmbeddingConfig {
@@ -7,6 +7,8 @@ export interface EmbeddingConfig {
 	apiKey: string;
 	model: string;
 	timeoutSec?: number;
+	/** Строгий локальный режим: только localhost/127.0.0.1/::1. */
+	localOnly?: boolean;
 }
 
 /** Запрос к OpenAI-совместимому /embeddings. */
@@ -20,6 +22,8 @@ export async function embedTexts(
 	if (!baseUrl) throw new Error(t('ai.error.noBaseUrl'));
 	const model = (config.model ?? '').trim();
 	if (!model) throw new Error(t('settings.embeddingsModel.name'));
+	const url = `${baseUrl}/embeddings`;
+	assertAllowedUrl(url, config.localOnly);
 	const timeoutSec = Math.max(5, config.timeoutSec ?? 30);
 	const timeoutMs = timeoutSec * 1000;
 
@@ -28,7 +32,7 @@ export async function embedTexts(
 	let timedOut = false;
 	try {
 		const requestPromise = requestUrl({
-			url: `${baseUrl}/embeddings`,
+			url,
 			method: 'POST',
 			headers: apiHeaders({ apiKey: config.apiKey }, true),
 			body: JSON.stringify({ model, input: inputs }),

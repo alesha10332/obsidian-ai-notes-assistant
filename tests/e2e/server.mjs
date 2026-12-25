@@ -26,6 +26,13 @@ function contentText(content) {
 	return content == null ? '' : JSON.stringify(content);
 }
 
+function contentHasImage(content) {
+	return (
+		Array.isArray(content) &&
+		content.some((p) => p && typeof p === 'object' && p.type === 'image_url' && typeof p.image_url?.url === 'string')
+	);
+}
+
 function splitChunks(text, size) {
 	const out = [];
 	for (let i = 0; i < text.length; i += size) out.push(text.slice(i, i + size));
@@ -66,8 +73,61 @@ function makeEmbedding(text) {
 function buildChatReply(body) {
 	const messages = Array.isArray(body.messages) ? body.messages : [];
 	const system = messages.filter((m) => m.role === 'system').map((m) => contentText(m.content)).join('\n');
-	const lastUser = [...messages].reverse().find((m) => m.role === 'user');
-	const user = lastUser ? contentText(lastUser.content) : '';
+	const lastUserMsg = [...messages].reverse().find((m) => m.role === 'user');
+	const user = lastUserMsg ? contentText(lastUserMsg.content) : '';
+	const hasImage = Boolean(lastUserMsg && contentHasImage(lastUserMsg.content));
+
+	// 1.2: inline @alias command
+	if (/command line like|строку-команду вида/i.test(system)) {
+		return {
+			content: '## Обновлённый анализ\n\n- Улучшение 1\n- Улучшение 2',
+			slow: false,
+			isGeneration: false,
+		};
+	}
+	// 1.2: inbox routing JSON
+	if (system.includes('"items"') && system.includes('"action"')) {
+		const candidateMatch = user.match(/- path: ([^\n]+)/);
+		const target = candidateMatch ? candidateMatch[1].trim() : 'Notes/Project';
+		const plan = {
+			items: [
+				{
+					action: 'append',
+					path: target,
+					content: '- [ ] Уточнить сроки поставки упаковки',
+					reason: 'Замечание относится к проекту',
+				},
+				{
+					action: 'create',
+					path: 'Projects/Supply Risks',
+					content: 'Риск: срыв поставки упаковки из-за смены поставщика.',
+					reason: 'Новая заметка для рисков поставок',
+				},
+			],
+		};
+		return { content: JSON.stringify(plan), slow: false, isGeneration: false };
+	}
+	// 1.2: audit
+	if (system.includes('auditor') || system.includes('аудитор')) {
+		return {
+			content: '### Critical issues\n\n- Broken link [[MissingNote]]\n\n### Gaps and risks\n\n- Add acceptance criteria',
+			slow: false,
+			isGeneration: false,
+		};
+	}
+	// 1.2: period review
+	if (/period review|итоги периода/i.test(system)) {
+		return {
+			content: '### Brief\n\nWeekly review result.\n\n### Done\n\n- Processed deliveries\n\n### Next steps\n\n- [ ] Check stock',
+			slow: false,
+			isGeneration: false,
+		};
+	}
+	// 1.2: chat with an image (non-generation)
+	if (hasImage && !/Format:|Формат:/.test(user)) {
+		return { content: 'Mock answer about the image.', slow: false, isGeneration: false };
+	}
+
 	const isGeneration =
 		system.includes('ready-to-paste Markdown') ||
 		system.includes('готовый Markdown') ||
@@ -75,7 +135,18 @@ function buildChatReply(body) {
 		user.includes('Формат:');
 	if (isGeneration) {
 		let content = '### Custom result\n\n- Point one\n- Point two';
-		if (user.includes('Checklist') || user.includes('Чек-лист')) {
+		if (/Format: Tasks\b|Формат: Задачи/i.test(user)) {
+			content =
+				'- [ ] Позвонить поставщику 📅 2026-12-26 ⏫ [owner:: Иван] #поставки [[Notes/Project|Project]]';
+		} else if (/Format: Table\b|Формат: Таблица/i.test(user)) {
+			content = '| Item | Qty |\n| --- | --- |\n| Box | 10 |';
+		} else if (/Format: SOP|Формат: Инструкция/i.test(user)) {
+			content = '### Purpose\n\nKeep stock accurate.\n\n### Steps\n\n1. Scan the pallet.';
+		} else if (/Format: Decision record|Формат: Протокол решения/i.test(user)) {
+			content = '### Context\n\nSupply delay.\n\n### Decision\n\nSwitch supplier.';
+		} else if (/Format: Letter|Формат: Письмо/i.test(user)) {
+			content = 'Subject: Delivery terms\n\nHello,\n\nPlease confirm the new delivery date.';
+		} else if (user.includes('Checklist') || user.includes('Чек-лист')) {
 			content = '### Plan\n\n- [ ] First action\n- [ ] Second action';
 		} else if (user.includes('Ideas') || user.includes('Идеи')) {
 			content = '- **Idea A** — first idea\n- **Idea B** — second idea';

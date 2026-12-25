@@ -1,7 +1,7 @@
 {
     "name":  "obsidian-ai-notes-assistant",
-    "version":  "1.1.1",
-    "description":  "AI Notes Assistant - Obsidian plugin: turn selected text into checklists, ideas or summaries and append to a chosen note, plus chat over your notes via any OpenAI-compatible API.",
+    "version":  "1.2.0",
+    "description":  "AI Notes Assistant - Obsidian plugin: turn selected text into checklists, Obsidian Tasks, tables, SOPs or summaries and append to a chosen note; chat over notes, review daily notes, audit notes, route text to notes and read screenshots via OpenAI-compatible APIs, GigaChat, Yandex AI Studio or local models.",
     "private":  true,
     "scripts":  {
                     "dev":  "node esbuild.config.mjs",

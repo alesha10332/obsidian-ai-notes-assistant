@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { MarkdownView } from 'obsidian';
-import { VaultIndex, buildChatContext, processTerm, tokenizeQuery } from '../src/retrieval';
+import { VaultIndex, buildChatContext, collectRelatedNotes, processTerm, resolveWikiLinkPath, tokenizeQuery } from '../src/retrieval';
 import { setLocale } from '../src/i18n';
 
 afterEach(() => setLocale('en'));
@@ -149,6 +149,111 @@ describe('VaultIndex', () => {
 		const { app } = makeApp({ 'a.md': { content: 'text' } });
 		const index = new VaultIndex();
 		expect(await index.search(app, 'что и как')).toEqual([]);
+	});
+
+	it('applies a path filter before ranking and building context', async () => {
+		const { app } = makeApp({
+			'sop/receiving.md': { content: 'Приёмка товара: проверить накладную и упаковку.' },
+			'notes/other.md': { content: 'Приёмка товара описана в другом месте.' },
+		});
+		const index = new VaultIndex();
+		const filtered = await index.search(app, 'приёмка товара', 5, 2600, {
+			filter: (path) => path === 'sop/receiving.md',
+		});
+		expect(filtered.map((n) => n.path)).toEqual(['sop/receiving']);
+		const ctx = await buildChatContext(app, 'vault', 'приёмка товара', null, {
+			index,
+			maxContextChars: 4000,
+			filter: (path) => path === 'notes/other.md',
+		});
+		expect(ctx.sources).toEqual(['notes/other']);
+		const empty = await buildChatContext(app, 'vault', 'приёмка товара', null, {
+			index,
+			filter: () => false,
+		});
+		expect(empty.sources).toEqual([]);
+		expect(empty.context).toContain('No matching notes');
+	});
+});
+
+describe('related notes depth', () => {
+	it('resolves wiki link targets by basename, path suffix and relative path', () => {
+		const files = [
+			{ path: 'Notes/Project.md', basename: 'Project' },
+			{ path: 'SOP/Приёмка.md', basename: 'Приёмка' },
+			{ path: 'Notes/Sub/Child.md', basename: 'Child' },
+		];
+		expect(resolveWikiLinkPath('Project', files, 'Other.md')).toBe('Notes/Project.md');
+		expect(resolveWikiLinkPath('SOP/Приёмка', files, 'Other.md')).toBe('SOP/Приёмка.md');
+		expect(resolveWikiLinkPath('Sub/Child', files, 'Notes/Project.md')).toBe('Notes/Sub/Child.md');
+		expect(resolveWikiLinkPath('./Sub/Child', files, 'Notes/Project.md')).toBe('Notes/Sub/Child.md');
+		expect(resolveWikiLinkPath('../SOP/Приёмка', files, 'Notes/Project.md')).toBe('SOP/Приёмка.md');
+		expect(resolveWikiLinkPath('Missing', files, 'Other.md')).toBeNull();
+		expect(resolveWikiLinkPath('logo.png', files, 'Other.md')).toBeNull();
+	});
+
+	it('collects linked notes breadth-first up to depth and limit', async () => {
+		const { app } = makeApp({
+			'A.md': { content: 'Start [[B]] and [[C]] and [[Missing]]' },
+			'B.md': { content: 'B links [[D]]' },
+			'C.md': { content: 'C no links' },
+			'D.md': { content: 'D links [[E]]' },
+			'E.md': { content: 'E end' },
+		});
+		const depth1 = await collectRelatedNotes(app, [{ path: 'A.md' }], 1, 10);
+		expect(depth1.map((n) => `${n.path}:${n.depth}`)).toEqual(['B.md:1', 'C.md:1']);
+		const depth2 = await collectRelatedNotes(app, [{ path: 'A.md' }], 2, 10);
+		expect(depth2.map((n) => `${n.path}:${n.depth}`)).toEqual(['B.md:1', 'C.md:1', 'D.md:2']);
+		const limited = await collectRelatedNotes(app, [{ path: 'A.md' }], 2, 2);
+		expect(limited).toHaveLength(2);
+		expect(await collectRelatedNotes(app, [{ path: 'A.md' }], 0)).toEqual([]);
+		expect(await collectRelatedNotes(app, [{ path: 'A.md' }], 1, 0)).toEqual([]);
+	});
+
+	it('adds related notes to current note context according to depth and budget', async () => {
+		const { app, state, files } = makeApp({
+			'note.md': { content: 'Основная заметка со ссылкой [[Detail]].' },
+			'Detail.md': { content: 'Связанная деталь: Ядро и ранги.' },
+		});
+		state.activeFile = files.get('note.md') ?? null;
+		const off = await buildChatContext(app, 'current', 'q', null, { relatedDepth: 0 });
+		expect(off.sources).toEqual(['note']);
+		expect(off.context).not.toContain('Related note');
+
+		const on = await buildChatContext(app, 'current', 'q', null, {
+			relatedDepth: 1,
+			relatedMaxNotes: 6,
+			maxContextChars: 4000,
+		});
+		expect(on.sources).toEqual(['note', 'Detail']);
+		expect(on.context).toContain('Related note "Detail" (Detail.md, depth 1)');
+		expect(on.context).toContain('Связанная деталь');
+		expect(on.context.length).toBeLessThanOrEqual(4000 + 60);
+
+		const limited = await buildChatContext(app, 'current', 'q', null, {
+			relatedDepth: 1,
+			relatedMaxNotes: 0,
+		});
+		expect(limited.sources).toEqual(['note']);
+	});
+
+	it('adds linked notes of vault search results when relatedDepth > 0', async () => {
+		const { app } = makeApp({
+			'start.md': { content: 'Заметка про вампиров со ссылкой [[Detail]].' },
+			'Detail.md': { content: 'Детали: Ядро и кровь.' },
+		});
+		const index = new VaultIndex();
+		const off = await buildChatContext(app, 'vault', 'вампиры', null, { index, relatedDepth: 0 });
+		expect(off.sources).toEqual(['start']);
+		const on = await buildChatContext(app, 'vault', 'вампиры', null, {
+			index,
+			relatedDepth: 1,
+			maxContextChars: 4000,
+		});
+		expect(on.sources).toContain('start');
+		expect(on.sources).toContain('Detail');
+		expect(on.context).toContain('Related note "Detail" (Detail.md, depth 1)');
+		expect(on.context).toContain('Ядро и кровь');
 	});
 });
 

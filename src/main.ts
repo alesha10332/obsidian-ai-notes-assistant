@@ -1,17 +1,25 @@
-import { MarkdownView, Notice, Plugin, TFile, normalizePath } from 'obsidian';
+import { Editor, MarkdownView, Notice, Plugin, TFile, normalizePath } from 'obsidian';
 import {
 	AiConfig,
 	AiNotesSettings,
 	ChatContextMode,
 	ChatMessage,
 	DEFAULT_SETTINGS,
+	ModelProfile,
 } from './types';
 import { detectLocale, Locale, setLocale, t } from './i18n';
-import { Embedder, VaultIndex } from './retrieval';
+import { Embedder, VaultIndex, collectRelatedNotes } from './retrieval';
 import { AiNotesSettingTab } from './settings';
 import { ProcessModal } from './modals';
+import { PeriodReviewModal } from './reviewModal';
+import { AuditModal } from './auditModal';
+import { RouteModal } from './routeModal';
 import { AiChatView, VIEW_TYPE_AI_CHAT } from './chatView';
-import { clamp, sanitizeNoteParts } from './utils';
+import { InlineProfileSuggest } from './inlineSuggest';
+import { InlineRunModal } from './inlineRunModal';
+import { extractInlineCommand, replaceInlineLine } from './inline';
+import { createDefaultProfiles, findProfileByAlias, normalizeProfiles } from './profiles';
+import { clamp, sanitizeNoteParts, truncateText } from './utils';
 import {
 	ChatSession,
 	MAX_CHAT_SESSIONS,
@@ -31,6 +39,8 @@ const SECRET_STORAGE_ID = 'ai-notes-assistant-api-key';
 
 const SETTING_KEYS: Array<keyof AiNotesSettings> = [
 	'baseUrl',
+	'provider',
+	'localOnly',
 	'apiKeySecret',
 	'model',
 	'temperature',
@@ -39,6 +49,7 @@ const SETTING_KEYS: Array<keyof AiNotesSettings> = [
 	'streaming',
 	'timeoutSec',
 	'contextChars',
+	'linkDepth',
 	'saveChatHistory',
 	'semanticSearch',
 	'embeddingsModel',
@@ -69,9 +80,10 @@ export default class AiNotesPlugin extends Plugin {
 		this.applyLocale();
 
 		this.registerView(VIEW_TYPE_AI_CHAT, (leaf) => new AiChatView(leaf, this));
+		this.registerEditorSuggest(new InlineProfileSuggest(this.app, this));
 
 		this.addRibbonIcon('sparkles', t('ribbon.addNotes'), () => {
-			this.openProcessModal(this.getSelectedText());
+			this.openBuilderFromActiveNote();
 		});
 		this.addRibbonIcon('message-square', t('ribbon.chat'), () => {
 			void this.activateChatView();
@@ -80,12 +92,17 @@ export default class AiNotesPlugin extends Plugin {
 		this.addCommand({
 			id: 'open-notes-builder',
 			name: t('cmd.openBuilder'),
-			callback: () => this.openProcessModal(this.getSelectedText()),
+			callback: () => this.openBuilderFromActiveNote(),
 		});
 		this.addCommand({
 			id: 'process-selection',
 			name: t('cmd.processSelection'),
-			editorCallback: (editor) => this.openProcessModal(editor.getSelection()),
+			editorCallback: (editor) => {
+				const view = this.app.workspace.getActiveViewOfType(MarkdownView);
+				const selection = editor.getSelection();
+				const sourceNote = selection.trim() && view?.file ? view.file.path.replace(/\.md$/i, '') : '';
+				this.openProcessModal(selection, sourceNote);
+			},
 		});
 		this.addCommand({
 			id: 'open-chat',
@@ -94,16 +111,60 @@ export default class AiNotesPlugin extends Plugin {
 				void this.activateChatView();
 			},
 		});
+		this.addCommand({
+			id: 'period-review',
+			name: t('cmd.periodReview'),
+			callback: () => {
+				new PeriodReviewModal(this.app, this).open();
+			},
+		});
+		this.addCommand({
+			id: 'route-inbox',
+			name: t('cmd.routeInbox'),
+			callback: () => {
+				new RouteModal(this.app, this).open();
+			},
+		});
+		this.addCommand({
+			id: 'audit-note',
+			name: t('cmd.auditNote'),
+			callback: () => this.openAuditModal(),
+		});
+		this.addCommand({
+			id: 'run-inline-command',
+			name: t('cmd.runInline'),
+			editorCallback: (editor: Editor) => {
+				const view = this.app.workspace.getActiveViewOfType(MarkdownView);
+				const file = view?.file ?? this.getMarkdownViewForContext()?.file ?? this.app.workspace.getActiveFile() ?? null;
+				void this.runInlineCommand(editor, file);
+			},
+		});
 
 		this.registerEvent(
 			this.app.workspace.on('editor-menu', (menu, editor) => {
+				const inline = extractInlineCommand(editor);
+				if (inline) {
+					const view = this.getMarkdownViewForContext();
+					menu.addItem((item) =>
+						item
+							.setTitle(t('menu.runInline', { alias: inline.alias }))
+							.setIcon('play')
+							.onClick(() => {
+								void this.runInlineCommand(editor, view?.file ?? null);
+							}),
+					);
+				}
 				const selection = editor.getSelection();
 				if (!selection || !selection.trim()) return;
 				menu.addItem((item) =>
 					item
 						.setTitle(t('menu.processSelection'))
 						.setIcon('sparkles')
-						.onClick(() => this.openProcessModal(selection)),
+						.onClick(() => {
+							const view = this.app.workspace.getActiveViewOfType(MarkdownView);
+							const sourceNote = view?.file ? view.file.path.replace(/\.md$/i, '') : '';
+							this.openProcessModal(selection, sourceNote);
+						}),
 				);
 				menu.addItem((item) =>
 					item
@@ -112,6 +173,12 @@ export default class AiNotesPlugin extends Plugin {
 						.onClick(() => {
 							void this.activateChatView('selection');
 						}),
+				);
+				menu.addItem((item) =>
+					item
+						.setTitle(t('menu.auditNote'))
+						.setIcon('file-search')
+						.onClick(() => this.openAuditModal()),
 				);
 			}),
 		);
@@ -170,8 +237,143 @@ export default class AiNotesPlugin extends Plugin {
 		return view?.editor.getSelection() ?? '';
 	}
 
-	openProcessModal(initialText = ''): void {
-		new ProcessModal(this.app, this, { text: initialText }).open();
+	openProcessModal(initialText = '', sourceNote = ''): void {
+		new ProcessModal(this.app, this, { text: initialText, sourceNote }).open();
+	}
+
+	private openBuilderFromActiveNote(): void {
+		const view = this.getMarkdownViewForContext();
+		const selection = view?.editor.getSelection() ?? '';
+		const sourceNote = selection.trim() && view?.file ? view.file.path.replace(/\.md$/i, '') : '';
+		this.openProcessModal(selection, sourceNote);
+	}
+
+	openAuditModal(file?: TFile | null): void {
+		const target =
+			file instanceof TFile
+				? file
+				: this.getMarkdownViewForContext()?.file ?? this.app.workspace.getActiveFile() ?? null;
+		if (!(target instanceof TFile) || target.extension !== 'md') {
+			new Notice(t('audit.error.noNote'));
+			return;
+		}
+		new AuditModal(this.app, this, target).open();
+	}
+
+	/** Конфиг API для профиля @-команд: базовые параметры запроса + адрес/модель/ключ профиля. */
+	getProfileAiConfig(profile: ModelProfile): AiConfig {
+		const base = this.getAiConfig();
+		return {
+			...base,
+			baseUrl: profile.baseUrl.trim(),
+			model: profile.model.trim(),
+			provider: profile.provider,
+			apiKey: this.getApiKeyById(profile.apiKeySecret),
+		};
+	}
+
+	/** Выполняет @-команду из текущей строки заметки (или выделения). */
+	async runInlineCommand(editor: Editor, file: TFile | null): Promise<void> {
+		const parsed = extractInlineCommand(editor);
+		if (!parsed) {
+			new Notice(t('inline.error.empty'));
+			return;
+		}
+		const profile = findProfileByAlias(this.settings.profiles, parsed.alias);
+		if (!profile) {
+			const aliases = this.settings.profiles.map((p) => `@${p.alias}`).join(', ');
+			new Notice(t('inline.error.noProfile', { alias: parsed.alias, aliases: aliases || '—' }), 8000);
+			return;
+		}
+		const targetFile = file ?? this.getMarkdownViewForContext()?.file ?? this.app.workspace.getActiveFile();
+		if (!(targetFile instanceof TFile) || targetFile.extension !== 'md') {
+			new Notice(t('inline.error.noNote'));
+			return;
+		}
+		let context = parsed.context;
+		if (this.settings.linkDepth > 0) {
+			try {
+				const related = await collectRelatedNotes(
+					this.app,
+					[{ path: targetFile.path, basename: targetFile.basename }],
+					this.settings.linkDepth,
+					6,
+				);
+				if (related.length > 0) {
+					const maxChars = Math.max(4000, this.settings.contextChars);
+					const perNote = Math.max(300, Math.floor(maxChars / (related.length + 1)));
+					const blocks = [context];
+					for (const note of related) {
+						blocks.push(
+							`${t('retrieval.relatedNoteHeader', { name: note.title, path: note.path, depth: note.depth })}\n\n${truncateText(note.content.trim() || '—', perNote)}`,
+						);
+					}
+					context = truncateText(
+						blocks.filter((b) => b && b.trim()).join('\n\n---\n\n'),
+						maxChars,
+					);
+				}
+			} catch {
+				// Связанные заметки опциональны: при ошибке используем исходный контекст.
+			}
+		}
+		new InlineRunModal(this.app, this, {
+			alias: profile.alias,
+			profile,
+			instruction: parsed.instruction,
+			context,
+			noteName: targetFile.basename,
+			notePath: targetFile.path,
+			line: parsed.line,
+			lineText: parsed.lineText,
+		}).open();
+	}
+
+	/**
+	 * Применяет результат @-команды: заменяет строку команды (mode='replace') или вставляет блок под ней.
+	 * Активную заметку правит через Editor API (Undo), остальные — через Vault.process.
+	 */
+	async applyInlineResult(
+		filePath: string,
+		lineHint: number,
+		lineText: string,
+		content: string,
+		mode: 'replace' | 'below',
+	): Promise<void> {
+		const fresh = this.app.vault.getAbstractFileByPath(filePath);
+		if (!(fresh instanceof TFile)) throw new Error(t('modal.error.noteGone', { path: filePath }));
+		const applyTo = (current: string): string => {
+			const next = replaceInlineLine(current, lineHint, lineText, content, mode);
+			if (next === null) throw new Error(t('inline.error.lineGone'));
+			return next;
+		};
+		const activeView = this.app.workspace.getActiveViewOfType(MarkdownView);
+		if (
+			activeView &&
+			activeView.file?.path === fresh.path &&
+			activeView.editor &&
+			typeof activeView.editor.getValue === 'function' &&
+			typeof activeView.editor.offsetToPos === 'function' &&
+			typeof activeView.editor.replaceRange === 'function'
+		) {
+			const editor = activeView.editor;
+			const current = editor.getValue();
+			const next = applyTo(current);
+			let start = 0;
+			const minLen = Math.min(current.length, next.length);
+			while (start < minLen && current[start] === next[start]) start++;
+			let endOld = current.length;
+			let endNew = next.length;
+			while (endOld > start && endNew > start && current[endOld - 1] === next[endNew - 1]) {
+				endOld--;
+				endNew--;
+			}
+			editor.replaceRange(next.slice(start, endNew), editor.offsetToPos(start), editor.offsetToPos(endOld));
+			return;
+		}
+		const current = await this.app.vault.cachedRead(fresh);
+		const next = applyTo(current);
+		await this.app.vault.process(fresh, () => next);
 	}
 
 	async activateChatView(mode?: ChatContextMode): Promise<void> {
@@ -326,18 +528,22 @@ export default class AiNotesPlugin extends Plugin {
 			maxTokens: this.settings.maxTokens,
 			streaming: this.settings.streaming,
 			timeoutSec: this.settings.timeoutSec,
+			provider: this.settings.provider,
+			localOnly: this.settings.localOnly,
 		};
 	}
 
 	/** Функция эмбеддингов для семантического ре-ранжирования (или undefined). */
 	getEmbedder(): Embedder | undefined {
 		if (!this.settings.semanticSearch) return undefined;
+		if (this.settings.provider === 'gigachat') return undefined;
 		const model = (this.settings.embeddingsModel ?? '').trim();
 		const baseUrl = normalizeBaseUrl(this.settings.baseUrl);
 		if (!model || !baseUrl) return undefined;
 		const apiKey = this.getApiKey();
 		const timeoutSec = Math.min(60, Math.max(5, this.settings.timeoutSec || 30));
-		return (texts: string[]) => embedTexts({ baseUrl, apiKey, model, timeoutSec }, texts);
+		const localOnly = this.settings.localOnly;
+		return (texts: string[]) => embedTexts({ baseUrl, apiKey, model, timeoutSec, localOnly }, texts);
 	}
 
 	getEmbeddingCacheKey(): string {
@@ -381,6 +587,10 @@ export default class AiNotesPlugin extends Plugin {
 		this.settings.contextChars = Number.isFinite(context)
 			? Math.round(clamp(context, 2000, 100000))
 			: DEFAULT_SETTINGS.contextChars;
+		const linkDepth = Number(this.settings.linkDepth);
+		this.settings.linkDepth = Number.isFinite(linkDepth)
+			? Math.round(clamp(linkDepth, 0, 3))
+			: DEFAULT_SETTINGS.linkDepth;
 		const maxTokens = Number(this.settings.maxTokens);
 		this.settings.maxTokens = Number.isFinite(maxTokens) ? Math.max(0, Math.round(maxTokens)) : 0;
 		this.settings.sendTemperature = this.settings.sendTemperature !== false;
@@ -388,6 +598,8 @@ export default class AiNotesPlugin extends Plugin {
 		this.settings.saveChatHistory = this.settings.saveChatHistory !== false;
 		this.settings.semanticSearch = this.settings.semanticSearch === true;
 		this.settings.addHeading = this.settings.addHeading !== false;
+		this.settings.provider = this.settings.provider === 'gigachat' ? 'gigachat' : 'openai';
+		this.settings.localOnly = this.settings.localOnly === true;
 		this.settings.language = this.settings.language === 'ru' || this.settings.language === 'en' ? this.settings.language : 'auto';
 		this.settings.headingTemplate = typeof this.settings.headingTemplate === 'string' ? this.settings.headingTemplate : '';
 		this.settings.baseUrl = typeof this.settings.baseUrl === 'string' ? this.settings.baseUrl.trim() : DEFAULT_SETTINGS.baseUrl;
@@ -397,9 +609,12 @@ export default class AiNotesPlugin extends Plugin {
 			? this.settings.embeddingsModel.trim()
 			: DEFAULT_SETTINGS.embeddingsModel;
 		this.settings.chatExportFolder = typeof this.settings.chatExportFolder === 'string' ? this.settings.chatExportFolder.trim() : DEFAULT_SETTINGS.chatExportFolder;
+		const rawProfiles = (data as { profiles?: unknown }).profiles;
+		const hasProfiles = Array.isArray(rawProfiles);
+		this.settings.profiles = hasProfiles ? normalizeProfiles(rawProfiles) : createDefaultProfiles();
 
 		// Миграция старого ключа из data.json в SecretStorage.
-		let needsSave = 'apiKey' in data || 'chatHistory' in data;
+		let needsSave = 'apiKey' in data || 'chatHistory' in data || !hasProfiles;
 		const legacyKey = typeof data.apiKey === 'string' ? data.apiKey.trim() : '';
 		if (legacyKey) {
 			try {

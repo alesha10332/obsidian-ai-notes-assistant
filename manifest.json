@@ -1,7 +1,7 @@
 {
     "id":  "ai-notes-assistant",
     "name":  "AI Notes Assistant",
-    "version":  "1.1.1",
+    "version":  "1.2.0",
     "minAppVersion":  "1.13.2",
     "description":  "Turn selected text into checklists, ideas or summaries and append to a chosen note; chat with your notes with sources. Works with any OpenAI-compatible API or a local OpenCode bridge.",
     "author":  "sklad",

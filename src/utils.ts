@@ -5,8 +5,12 @@ function pad2(n: number): string {
 	return String(n).padStart(2, '0');
 }
 
+export function formatDate(date: Date = new Date()): string {
+	return `${pad2(date.getDate())}.${pad2(date.getMonth() + 1)}.${date.getFullYear()}`;
+}
+
 export function formatNow(date: Date = new Date()): string {
-	return `${pad2(date.getDate())}.${pad2(date.getMonth() + 1)}.${date.getFullYear()} ${pad2(date.getHours())}:${pad2(date.getMinutes())}`;
+	return `${formatDate(date)} ${pad2(date.getHours())}:${pad2(date.getMinutes())}`;
 }
 
 export function errText(e: unknown): string {

@@ -215,16 +215,40 @@ export class MarkdownView {
 		this.file = file;
 		this.containerEl = document.createElement('div');
 		let text = content;
+		const posToOffset = (pos: { line?: number; ch?: number; offset?: number } | null | undefined): number => {
+			if (!pos) return text.length;
+			if (typeof pos.offset === 'number') return pos.offset;
+			const lines = text.split('\n');
+			let off = 0;
+			for (let i = 0; i < Math.min(pos.line ?? 0, lines.length); i++) off += lines[i].length + 1;
+			return off + Math.min(pos.ch ?? 0, lines[pos.line ?? 0]?.length ?? 0);
+		};
+		const offsetToPos = (offset: number): { line: number; ch: number } => {
+			const safe = Math.max(0, Math.min(offset, text.length));
+			const before = text.slice(0, safe).split('\n');
+			return { line: before.length - 1, ch: before[before.length - 1].length };
+		};
 		const editor: any = {
 			selection: '',
+			cursor: { line: 0, ch: 0 },
 			getSelection: () => editor.selection,
 			getValue: () => text,
 			setValue: (v: string) => {
 				text = v;
 			},
-			offsetToPos: (offset: number) => ({ offset }),
-			replaceRange: (insert: string, from: { offset: number }, to: { offset: number }) => {
-				text = text.slice(0, from.offset) + insert + text.slice(to.offset);
+			getLine: (n: number) => text.split('\n')[n] ?? '',
+			lineCount: () => text.split('\n').length,
+			getCursor: () => editor.cursor,
+			setCursor: (pos: any, ch?: number) => {
+				if (typeof pos === 'number') editor.cursor = { line: pos, ch: ch ?? 0 };
+				else if (pos) editor.cursor = { line: pos.line ?? 0, ch: pos.ch ?? 0 };
+			},
+			offsetToPos,
+			posToOffset,
+			replaceRange: (insert: string, from: any, to?: any) => {
+				const fromOff = posToOffset(from);
+				const toOff = to ? posToOffset(to) : text.length;
+				text = text.slice(0, fromOff) + insert + text.slice(toOff);
 			},
 		};
 		this.editor = editor;
@@ -692,6 +716,16 @@ export class PluginSettingTab {
 	}
 }
 
+export class Component {
+	load(): void {
+		// no-op in browser mock
+	}
+
+	unload(): void {
+		// no-op in browser mock
+	}
+}
+
 export class Plugin {
 	app: any;
 	manifest: any;
@@ -720,6 +754,10 @@ export class Plugin {
 
 	registerView(type: string, creator: (leaf: any) => any): void {
 		this.app.workspace.registerView(type, creator);
+	}
+
+	registerEditorSuggest(_suggest: any): void {
+		// no-op in browser mock
 	}
 
 	registerEvent(_ref: any): void {
@@ -753,6 +791,25 @@ export class Plugin {
 
 	onunload(): void {
 		// override
+	}
+}
+
+// ---------- EditorSuggest (no-op mock for @alias autocomplete) ----------
+export class EditorSuggest<T> {
+	app: any;
+	context: any = null;
+	limit = 50;
+
+	constructor(app: any) {
+		this.app = app;
+	}
+
+	setInstructions(_instructions: any): void {
+		// no-op
+	}
+
+	close(): void {
+		// no-op
 	}
 }
 

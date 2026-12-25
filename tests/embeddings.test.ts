@@ -73,4 +73,15 @@ describe('embedTexts', () => {
 	it('requires a model', async () => {
 		await expect(embedTexts({ ...config, model: '' }, ['x'])).rejects.toThrow();
 	});
+
+	it('blocks non-local requests in strict local mode before network', async () => {
+		await expect(embedTexts({ ...config, localOnly: true }, ['x'])).rejects.toThrow(/Strict local mode/i);
+		expect(mockRequest).not.toHaveBeenCalled();
+		mockRequest.mockResolvedValue({ status: 200, json: { data: [{ index: 0, embedding: [1, 0] }] }, text: '' });
+		const local = await embedTexts(
+			{ ...config, baseUrl: 'http://127.0.0.1:11434/v1', localOnly: true },
+			['x'],
+		);
+		expect(local).toEqual([[1, 0]]);
+	});
 });

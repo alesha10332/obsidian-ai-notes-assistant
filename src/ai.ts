@@ -1,11 +1,23 @@
 import { requestUrl } from 'obsidian';
 import { AiConfig, ChatMessage, FormatId, getFormat } from './types';
-import { clamp, errText } from './utils';
+import { clamp, errText, wikiLinkForPath } from './utils';
 import { t } from './i18n';
+
+export interface ApiTextPart {
+	type: 'text';
+	text: string;
+}
+
+export interface ApiImagePart {
+	type: 'image_url';
+	image_url: { url: string };
+}
+
+export type ApiContentPart = ApiTextPart | ApiImagePart;
 
 export interface ApiMessage {
 	role: 'system' | 'user' | 'assistant';
-	content: string;
+	content: string | ApiContentPart[];
 }
 
 export interface ChatCompletionOptions {
@@ -55,6 +67,110 @@ export function apiHeaders(config: Pick<AiConfig, 'apiKey'>, withJson = true, st
 	const key = (config.apiKey ?? '').trim();
 	if (key) headers['Authorization'] = `Bearer ${key}`;
 	return headers;
+}
+
+/** Строгий локальный режим: true только для localhost / 127.0.0.1 / ::1. */
+export function isLocalUrl(url: string): boolean {
+	try {
+		const parsed = new URL(url);
+		const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+		return host === 'localhost' || host === '127.0.0.1' || host === '::1';
+	} catch {
+		return false;
+	}
+}
+
+/** Бросает ошибку, если включён строгий локальный режим и адрес не локальный. */
+export function assertAllowedUrl(url: string, localOnly?: boolean): void {
+	if (localOnly && !isLocalUrl(url)) throw new Error(t('ai.error.localOnly'));
+}
+
+// ---------- GigaChat (OAuth-обмен ключа авторизации на access_token) ----------
+
+const GIGACHAT_OAUTH_URL = 'https://ngw.devices.sberbank.ru:9443/api/v2/oauth';
+const GIGACHAT_SCOPE = 'GIGACHAT_API_PERS';
+
+interface CachedToken {
+	token: string;
+	expiresAt: number;
+}
+
+const gigachatTokens = new Map<string, CachedToken>();
+
+function keyFingerprint(key: string): string {
+	let hash = 0;
+	for (let i = 0; i < key.length; i++) hash = (hash * 31 + key.charCodeAt(i)) | 0;
+	return `${key.length}:${hash}`;
+}
+
+/** Сброс кэша токенов GigaChat (для тестов). */
+export function clearGigaChatTokenCache(): void {
+	gigachatTokens.clear();
+}
+
+/** Получает access_token GigaChat по ключу авторизации (Base64 client_id:client_secret). */
+export async function getGigaChatAccessToken(authKey: string): Promise<string> {
+	const key = (authKey ?? '').trim();
+	if (!key) throw new Error(t('ai.error.gigachatAuth', { err: t('ai.check.noBaseUrl') }));
+	const fp = keyFingerprint(key);
+	const now = Date.now();
+	const cached = gigachatTokens.get(fp);
+	if (cached && cached.expiresAt > now + 5000) return cached.token;
+
+	const rqUid =
+		typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+			? crypto.randomUUID()
+			: `req-${now}-${Math.random().toString(36).slice(2)}`;
+	let resp;
+	try {
+		resp = await requestUrl({
+			url: GIGACHAT_OAUTH_URL,
+			method: 'POST',
+			headers: {
+				'Content-Type': 'application/x-www-form-urlencoded',
+				Accept: 'application/json',
+				Authorization: `Basic ${key}`,
+				RqUID: rqUid,
+			},
+			body: `scope=${encodeURIComponent(GIGACHAT_SCOPE)}`,
+			throw: false,
+		});
+	} catch (e) {
+		throw new Error(t('ai.error.gigachatAuth', { err: errText(e) }));
+	}
+	let data: unknown = null;
+	try {
+		data = resp.json;
+	} catch {
+		// ignore
+	}
+	if (resp.status >= 400) {
+		const msg = extractApiError(data, (resp.text || '').trim().slice(0, 200)) || `HTTP ${resp.status}`;
+		throw new Error(t('ai.error.gigachatAuth', { err: msg }));
+	}
+	const obj = data as { access_token?: unknown; expires_at?: unknown } | null;
+	const token = typeof obj?.access_token === 'string' ? obj.access_token.trim() : '';
+	if (!token) throw new Error(t('ai.error.gigachatAuth', { err: t('ai.error.emptyResponse') }));
+	const expiresAt =
+		typeof obj?.expires_at === 'number' && Number.isFinite(obj.expires_at) ? obj.expires_at : now + 25 * 60 * 1000;
+	const lifetime = Math.max(10_000, expiresAt - now - 60_000);
+	gigachatTokens.set(fp, { token, expiresAt: now + lifetime });
+	return token;
+}
+
+async function authHeaders(
+	config: Pick<AiConfig, 'apiKey'> & Partial<Pick<AiConfig, 'provider' | 'localOnly'>>,
+	withJson = true,
+	stream = false,
+): Promise<Record<string, string>> {
+	if (config.provider === 'gigachat') {
+		assertAllowedUrl(GIGACHAT_OAUTH_URL, config.localOnly);
+		const token = await getGigaChatAccessToken(config.apiKey ?? '');
+		const headers = apiHeaders({ apiKey: '' }, withJson, stream);
+		headers['Authorization'] = `Bearer ${token}`;
+		return headers;
+	}
+	return apiHeaders(config, withJson, stream);
 }
 
 export function extractApiError(data: unknown, fallback: string): string {
@@ -283,14 +399,15 @@ export async function chatCompletion(
 	const timeoutSec = Number.isFinite(config.timeoutSec) && config.timeoutSec >= 5 ? config.timeoutSec : 120;
 	const timeoutMs = timeoutSec * 1000;
 	const url = `${baseUrl}/chat/completions`;
+	assertAllowedUrl(url, config.localOnly);
 	const wantsStream = Boolean(options.onDelta && config.streaming);
 	const body: Record<string, unknown> = { messages, stream: wantsStream };
 	const model = (config.model ?? '').trim();
 	if (model) body.model = model;
 	if (config.sendTemperature) body.temperature = clamp(config.temperature, 0, 2);
 	if (Number.isFinite(config.maxTokens) && config.maxTokens > 0) body.max_tokens = Math.floor(config.maxTokens);
-	const headers = apiHeaders(config, true, wantsStream);
-
+	if (options.signal?.aborted) throw new AiCancelledError();
+	const headers = await authHeaders(config, true, wantsStream);
 	if (options.signal?.aborted) throw new AiCancelledError();
 	const controller = new AbortController();
 	let timedOut = false;
@@ -368,16 +485,21 @@ export async function chatCompletion(
 	}
 }
 
-/** Проверка подключения: GET {baseUrl}/models. */
-export async function checkApiConnection(config: Pick<AiConfig, 'baseUrl' | 'apiKey'>): Promise<string> {
+type ModelsConfig = Pick<AiConfig, 'baseUrl' | 'apiKey'> & Partial<Pick<AiConfig, 'provider' | 'localOnly'>>;
+
+/** Список моделей: GET {baseUrl}/models (id/name/model из data[]). */
+export async function fetchModels(config: ModelsConfig): Promise<string[]> {
 	const baseUrl = normalizeBaseUrl(config.baseUrl);
 	if (!baseUrl) throw new Error(t('ai.check.noBaseUrl'));
+	const url = `${baseUrl}/models`;
+	assertAllowedUrl(url, config.localOnly);
+	const headers = await authHeaders(config, false);
 	let resp;
 	try {
 		resp = await requestUrl({
-			url: `${baseUrl}/models`,
+			url,
 			method: 'GET',
-			headers: apiHeaders(config, false),
+			headers,
 			throw: false,
 		});
 	} catch (e) {
@@ -394,12 +516,53 @@ export async function checkApiConnection(config: Pick<AiConfig, 'baseUrl' | 'api
 		throw new Error(t('ai.check.failedStatus', { status: resp.status, msg: extractApiError(data, fallback) || '—' }));
 	}
 	const list = (data as { data?: unknown[] } | null)?.data;
-	if (Array.isArray(list)) return t('ai.check.okModels', { count: list.length });
-	return t('ai.check.ok');
+	if (!Array.isArray(list)) return [];
+	const ids: string[] = [];
+	for (const item of list) {
+		if (typeof item === 'string') {
+			if (item.trim()) ids.push(item.trim());
+			continue;
+		}
+		if (item && typeof item === 'object') {
+			const obj = item as Record<string, unknown>;
+			const id = obj.id ?? obj.name ?? obj.model;
+			if (typeof id === 'string' && id.trim()) ids.push(id.trim());
+		}
+	}
+	return Array.from(new Set(ids)).sort((a, b) => a.localeCompare(b));
+}
+
+/** Проверка подключения: GET {baseUrl}/models. */
+export async function checkApiConnection(config: ModelsConfig): Promise<string> {
+	const models = await fetchModels(config);
+	return models.length > 0 ? t('ai.check.okModels', { count: models.length }) : t('ai.check.ok');
+}
+
+export interface GenerationOptions {
+	/** Путь исходной заметки без .md — для обратной ссылки [[...]] (например, в формате «Задачи»). */
+	sourceNote?: string;
+	/** Сегодняшняя дата (ДД.ММ.ГГГГ) — для расчёта относительных сроков. */
+	today?: string;
+	/** Изображение data:image/...;base64,... — отправляется как image_url (vision). */
+	imageDataUrl?: string;
+}
+
+function contentWithOptionalImage(text: string, imageDataUrl?: string): string | ApiContentPart[] {
+	const image = (imageDataUrl ?? '').trim();
+	if (!image) return text;
+	return [
+		{ type: 'text', text },
+		{ type: 'image_url', image_url: { url: image } },
+	];
 }
 
 /** Сообщения для конструктора заметок. */
-export function buildGenerationMessages(formatId: FormatId, source: string, extraInstruction: string): ApiMessage[] {
+export function buildGenerationMessages(
+	formatId: FormatId,
+	source: string,
+	extraInstruction: string,
+	options: GenerationOptions = {},
+): ApiMessage[] {
 	const fmt = getFormat(formatId);
 	const instruction = formatId === 'custom' ? extraInstruction.trim() : fmt.instruction;
 	const extra = formatId === 'custom' ? '' : extraInstruction.trim();
@@ -408,10 +571,20 @@ export function buildGenerationMessages(formatId: FormatId, source: string, extr
 		t('prompt.gen.instruction', { instruction: instruction || t('prompt.gen.customFallback') }),
 	];
 	if (extra) parts.push(t('prompt.gen.extra', { extra }));
-	parts.push(t('prompt.gen.source'), '"""', source.trim(), '"""');
+	const sourceNote = (options.sourceNote ?? '').trim();
+	if (sourceNote) parts.push(t('prompt.gen.sourceNote', { link: wikiLinkForPath(sourceNote) }));
+	const today = (options.today ?? '').trim();
+	if (today) parts.push(t('prompt.gen.today', { date: today }));
+	const trimmedSource = source.trim();
+	if (trimmedSource) {
+		parts.push(`${t('prompt.gen.source')}\n"""\n${trimmedSource}\n"""`);
+	}
+	const imageDataUrl = (options.imageDataUrl ?? '').trim();
+	const systemParts = [t('prompt.gen.system')];
+	if (imageDataUrl) systemParts.push(t('prompt.gen.imageRule'));
 	return [
-		{ role: 'system', content: t('prompt.gen.system') },
-		{ role: 'user', content: parts.join('\n\n') },
+		{ role: 'system', content: systemParts.join('\n') },
+		{ role: 'user', content: contentWithOptionalImage(parts.join('\n\n'), imageDataUrl) },
 	];
 }
 
@@ -421,10 +594,13 @@ export function buildChatMessages(params: {
 	userText: string;
 	contextBlock: string;
 	historyBudgetChars?: number;
+	imageDataUrl?: string;
 }): ApiMessage[] {
 	const { history, userText, contextBlock } = params;
 	const budgetTotal = params.historyBudgetChars ?? 8000;
 	const systemParts = [t('prompt.chat.system'), t('prompt.chat.contextRule'), t('prompt.chat.noContextRule'), t('prompt.chat.style')];
+	const imageDataUrl = (params.imageDataUrl ?? '').trim();
+	if (imageDataUrl) systemParts.push(t('prompt.chat.imageRule'));
 	if (contextBlock.trim()) {
 		systemParts.push('', t('prompt.chat.contextTitle'), '', contextBlock.trim());
 	} else {
@@ -443,5 +619,9 @@ export function buildChatMessages(params: {
 		if (trimmed.length >= 20) break;
 	}
 
-	return [{ role: 'system', content: systemParts.join('\n') }, ...trimmed, { role: 'user', content: userText }];
+	return [
+		{ role: 'system', content: systemParts.join('\n') },
+		...trimmed,
+		{ role: 'user', content: contentWithOptionalImage(userText, imageDataUrl) },
+	];
 }
