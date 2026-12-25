@@ -5,7 +5,7 @@
 ## Этап 0. Процесс и репозиторий
 - [x] Git-репозиторий инициализирован, `.gitignore` корректный
 - [x] GitHub Actions: CI (`.github/workflows/ci.yml`: typecheck + unit + build + Playwright E2E) и Release (`.github/workflows/release.yml`: проверка тега, тесты, сборка, attestation, assets `main.js`/`manifest.json`/`styles.css`)
-- [x] `manifest.json`: версия 1.1.0, `minAppVersion` 1.11.4, EN-описание (≤250 символов, с точкой); `versions.json` (1.0.0, 1.1.0); `authorUrl` — добавить после создания публичного GitHub-репозитория (внешний шаг)
+- [x] `manifest.json`: версия 1.1.1 (релизы 1.0.0, 1.1.0, 1.1.1), `minAppVersion` 1.13.2 (декларативные настройки `getSettingDefinitions()`), EN-описание (≤250 символов, с точкой); `versions.json` (1.0.0, 1.1.0, 1.1.1); `authorUrl` — профиль GitHub `https://github.com/alesha10332`; публичный репозиторий `alesha10332/obsidian-ai-notes-assistant`
 - [x] README: `README.md` (English) + `README.ru.md` (Russian), скриншоты в `docs/screenshots/`, раздел «Network & privacy / Сеть и приватность»
 - [x] `CHANGELOG.md` (1.0.0 + 1.1.0), `AGENTS.md`, `.github/ISSUE_TEMPLATE/bug_report.md`, `engines` в `package.json`
 
@@ -16,7 +16,7 @@
 - [x] **Безопасность моста OpenCode:** CORS только для Origin Obsidian (чужие Origin → 403), встроенный агент `ai-notes` с `permissions: * -> deny` (без инструментов), очередь запросов, таймаут, очистка временного проекта, английские логи, надёжный поиск `opencode` в PATH
 - [x] **Раскрытие сети:** раздел «Network & privacy» в README (что и куда отправляется, SecretStorage, сессии/история, эмбеддинги, мост/OpenCode, доступ вне vault)
 - [x] **Совместимость API:** переключатель «Отправлять temperature» (reasoning-модели), лимит `max_tokens`, обработка `refusal`, бюджет контекста (настройка) и истории, таймаут, понятные ошибки
-- [x] **Настройки по гайдлайнам:** `Setting.setHeading()` (без h2/h3), без общего заголовка плагина, sentence case
+- [x] **Настройки по гайдлайнам:** декларативный API `getSettingDefinitions()` (Obsidian 1.13+, в 1.1.1), `Setting.setHeading()` для групп (без h2/h3), без общего заголовка плагина, sentence case, `eslint-plugin-obsidianmd` — 0 замечаний
 - [x] **Тесты:** Vitest, 55 unit-тестов (i18n-паритет, utils/пути, API-клиент: requestUrl/fetch/SSE/отмена/таймаут/ошибки, поиск/контекст, сессии/экспорт, шаблоны, эмбеддинги, вставка, семантический ре-ранкинг), `npm test`
 - [x] **Smoke-проверка:** Obsidian 1.16.2 desktop — загрузка плагина, миграция data.json, конструктор заметок, чат со стримингом, остановка, персистентность истории, очистка, отмена модалки, вкладка настроек; чат — реальный OpenCode через мост. Playwright: 4/4 E2E (Edge).
 - [ ] **Мобильная проверка на физическом устройстве** — не выполнена (нет устройства в этой среде); раскладка 390px проверена в Playwright, код использует только стандартные API Obsidian, `isDesktopOnly: false`
@@ -44,7 +44,7 @@
 - [x] Создать публичный GitHub-репозиторий, запушить `main` и тег `1.1.0` — https://github.com/alesha10332/obsidian-ai-notes-assistant
 - [x] Добавить `authorUrl` в manifest (https://github.com/alesha10332/obsidian-ai-notes-assistant)
 - [x] Создать GitHub Release по тегу — workflow `Release Obsidian plugin` собрал и опубликовал [1.1.0](https://github.com/alesha10332/obsidian-ai-notes-assistant/releases/tag/1.1.0) с ассетами main.js/manifest.json/styles.css
-- [ ] Привязать GitHub к профилю Obsidian и подать плагин через `community.obsidian.md`
+- [x] Привязать GitHub к профилю Obsidian и подать плагин через `community.obsidian.md` — плагин опубликован: https://community.obsidian.md/plugins/ai-notes-assistant (автор `ubelus`, текущая версия **1.1.1**, Desktop/Mobile, MIT, Obsidian 1.13.2+, **Review: Passed**, 0 warnings)
 - [x] Ответить на замечания ревью и опубликовать — [1.1.1](https://github.com/alesha10332/obsidian-ai-notes-assistant/releases/tag/1.1.1) (CI + Release workflow успешны, `eslint-plugin-obsidianmd` 0 замечаний)
 
 ## Журнал выполнения
@@ -55,3 +55,4 @@
 - 25.12.2026 — по замечаниям авто-ревью каталога выпущен 1.1.1: authorUrl → профиль GitHub; getLanguage() вместо localStorage; декларативные настройки getSettingDefinitions() (minAppVersion 1.13.2); window.setTimeout/clearTimeout и window.fetch; удалён :has в CSS и лишний код; добавлен eslint-plugin-obsidianmd (`npm run lint`, 0 замечаний) и lint в CI; релиз 1.1.1 с описанием. Остался только ручной шаг подачи/повторной проверки в community.obsidian.md под Obsidian-аккаунтом.
 - 25.12.2026 — 1.1.1 запушен (коммит 37cb312, тег 1.1.1): CI и Release Obsidian plugin завершились success, черновик релиза опубликован с описанием и ассетами main.js (468 128 Б), manifest.json (1.1.1, minAppVersion 1.13.2), styles.css; хэши ассетов совпадают с локальной сборкой; ZIP `ai-notes-assistant-1.1.1.zip` (153.6 КБ) обновлён в рабочей папке, плагин синхронизирован в vault «Клык Аида».
 - 25.12.2026 — проверена страница каталога https://community.obsidian.md/plugins/ai-notes-assistant: плагин опубликован, текущая версия 1.1.1, платформы Desktop/Mobile, лицензия MIT, Obsidian 1.13.2+. Старый скан (17 warnings по 1.1.0) больше не актуален: все пункты исправлены в 1.1.1, релиз 1.1.0 тоже получил описание. В README исправлены устаревшие упоминания ZIP 1.0.0 и «после публикации».
+- 25.12.2026 — живой Scorecard каталога по 1.1.1: **Review: Passed**, 17 warnings устранены (0 warnings). Ассеты `main.js` и `styles.css` имеют verified GitHub artifact attestation, сборка воспроизведена байт-в-байт, уязвимых зависимостей и обфускации нет, README/лицензия/описание на месте. Остались только информационные разделы: Disclosures (3) — счётчик сетевых запросов, сканы malware/network недоступны на стороне каталога; Other (2) — Vault Enumeration (поиск по заметкам) и Clipboard Access (кнопка «Копировать»), это не warnings. Публичная страница показывает текущую версию 1.1.1 и обновлённый README. Единственный невыполненный пункт плана — проверка на физическом мобильном устройстве (устройства нет в среде; раскладка 390px проверена Playwright E2E).
