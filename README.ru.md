@@ -46,16 +46,15 @@
 
 ## Установка
 
-### Из каталога Obsidian (после публикации)
+### Из каталога Obsidian
 Настройки → Сторонние плагины → Обзор → найти **AI Notes Assistant** → Установить → Включить.
 
-### Вручную / из ZIP
-1. Скачайте `ai-notes-assistant-1.0.0.zip` из релиза (или соберите `npm run package`).
-2. Распакуйте.
-3. Скопируйте папку `ai-notes-assistant` в `<Хранилище>/.obsidian/plugins/ai-notes-assistant/` (внутри `main.js`, `manifest.json`, `styles.css`).
-4. Перезагрузите Obsidian → Сторонние плагины → включите **AI Notes Assistant**.
+### Вручную
+1. Скачайте файлы последнего релиза: `main.js`, `manifest.json`, `styles.css` (или соберите их через `npm run build`).
+2. Положите три файла в `<Хранилище>/.obsidian/plugins/ai-notes-assistant/`.
+3. Перезагрузите Obsidian → Сторонние плагины → включите **AI Notes Assistant**.
 
-Папка `opencode-bridge` из архива опциональна — см. ниже.
+Для опционального моста OpenCode используйте ZIP из сборки (`npm run package` → `dist/ai-notes-assistant-<версия>.zip`) или запустите скрипт моста из исходников — см. ниже.
 
 ### Из исходников
 ```bash

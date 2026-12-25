@@ -50,16 +50,15 @@ Works with **any OpenAI-compatible API** (OpenAI, OpenRouter, DeepSeek, Ollama, 
 
 ## Installation
 
-### From the Obsidian Community directory (after publication)
+### From the Obsidian Community directory
 Settings → Community plugins → Browse → search **AI Notes Assistant** → Install → Enable.
 
-### Manual install / ZIP
-1. Download `ai-notes-assistant-1.0.0.zip` from the release page (or build it with `npm run package`).
-2. Extract it.
-3. Copy the `ai-notes-assistant` folder into `<YourVault>/.obsidian/plugins/ai-notes-assistant/` (it must contain `main.js`, `manifest.json`, `styles.css`).
-4. Restart/reload Obsidian → Settings → Community plugins → enable **AI Notes Assistant**.
+### Manual install
+1. Download the latest release assets: `main.js`, `manifest.json`, `styles.css` (or build them with `npm run build`).
+2. Put the three files into `<YourVault>/.obsidian/plugins/ai-notes-assistant/`.
+3. Restart/reload Obsidian → Settings → Community plugins → enable **AI Notes Assistant**.
 
-The `opencode-bridge` folder from the archive is optional; see [OpenCode bridge](#opencode-bridge-optional).
+For the optional OpenCode bridge, use the ZIP from the repository's build output (`npm run package` → `dist/ai-notes-assistant-<version>.zip`) or run the bridge script from source; see [OpenCode bridge](#opencode-bridge-optional).
 
 ### BRAT
 Add the repository (`<your-github-user>/obsidian-ai-notes-assistant`) with BRAT; a GitHub release tagged with the version from `manifest.json` is required.
