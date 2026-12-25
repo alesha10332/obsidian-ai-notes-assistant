@@ -1,0 +1,30 @@
+{
+  "name": "obsidian-ai-notes-assistant",
+  "version": "1.0.0",
+  "description": "AI Notes Assistant - Obsidian plugin: turn selected text into checklists, ideas or summaries and append to a chosen note, plus chat over your notes via any OpenAI-compatible API.",
+  "private": true,
+  "scripts": {
+    "dev": "node esbuild.config.mjs",
+    "typecheck": "tsc --noEmit --skipLibCheck",
+    "build": "npm run typecheck && node esbuild.config.mjs production",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "package": "node scripts/package.mjs"
+  },
+  "license": "MIT",
+  "engines": {
+    "node": ">=18"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "esbuild": "^0.28.2",
+    "obsidian": "^1.16.0",
+    "tslib": "^2.8.0",
+    "typescript": "^5.9.0",
+    "vitest": "^5.1.2"
+  },
+  "dependencies": {
+    "minisearch": "^7.3.0",
+    "snowball-stemmers": "^0.6.0"
+  }
+}

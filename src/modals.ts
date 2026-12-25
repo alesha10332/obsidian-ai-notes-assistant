@@ -1,0 +1,361 @@
+import { App, MarkdownView, Modal, Notice, Setting, SuggestModal, TFile, normalizePath } from 'obsidian';
+import type AiNotesPlugin from './main';
+import { FORMAT_IDS, FormatId, getFormat } from './types';
+import { AiCancelledError, buildGenerationMessages, chatCompletion, normalizeBaseUrl } from './ai';
+import { appendToNote, buildInsertBlock, errText } from './utils';
+import { t } from './i18n';
+
+export interface ProcessOptions {
+	text?: string;
+	format?: FormatId;
+	instruction?: string;
+}
+
+export class ProcessModal extends Modal {
+	private plugin: AiNotesPlugin;
+	private options: ProcessOptions;
+	private sourceEl!: HTMLTextAreaElement;
+	private formatSelect!: HTMLSelectElement;
+	private instructionEl!: HTMLInputElement;
+	private instructionSetting!: Setting;
+	private errorEl!: HTMLElement;
+	private generateBtn!: HTMLButtonElement;
+	private loading = false;
+	private closed = false;
+	private abortController: AbortController | null = null;
+
+	constructor(app: App, plugin: AiNotesPlugin, options: ProcessOptions = {}) {
+		super(app);
+		this.plugin = plugin;
+		this.options = options;
+	}
+
+	onOpen(): void {
+		const { contentEl } = this;
+		this.closed = false;
+		this.modalEl.addClass('ai-notes-modal-container');
+		contentEl.addClass('ai-notes-modal');
+		contentEl.createEl('h2', { text: t('modal.builder.title') });
+		contentEl.createEl('p', { cls: 'ai-notes-hint', text: t('modal.builder.hint') });
+
+		contentEl.createEl('label', { cls: 'ai-notes-label', text: t('modal.sourceLabel') });
+		this.sourceEl = contentEl.createEl('textarea', { cls: 'ai-notes-source' });
+		this.sourceEl.rows = 7;
+		this.sourceEl.placeholder = t('modal.sourcePlaceholder');
+		this.sourceEl.value = this.options.text ?? '';
+		this.sourceEl.addEventListener('keydown', (evt: KeyboardEvent) => {
+			if (evt.key === 'Enter' && (evt.ctrlKey || evt.metaKey)) {
+				evt.preventDefault();
+				void this.generate();
+			}
+		});
+
+		new Setting(contentEl)
+			.setName(t('modal.formatName'))
+			.setDesc(t('modal.formatDesc'))
+			.addDropdown((dd) => {
+				for (const id of FORMAT_IDS) dd.addOption(id, getFormat(id).label);
+				dd.setValue(this.options.format ?? 'checklist');
+				dd.onChange((value) => this.updateInstructionUi(value as FormatId));
+				this.formatSelect = dd.selectEl;
+			});
+
+		this.instructionSetting = new Setting(contentEl).addText((text) => {
+			text.setValue(this.options.instruction ?? '');
+			text.onChange((value) => {
+				this.instructionEl.value = value;
+			});
+			this.instructionEl = text.inputEl;
+			this.instructionEl.addEventListener('keydown', (evt: KeyboardEvent) => {
+				if (evt.key === 'Enter' && (evt.ctrlKey || evt.metaKey)) {
+					evt.preventDefault();
+					void this.generate();
+				}
+			});
+		});
+
+		this.errorEl = contentEl.createDiv({ cls: 'ai-notes-error' });
+
+		const btnRow = contentEl.createDiv({ cls: 'ai-notes-buttons' });
+		const cancelBtn = btnRow.createEl('button', { text: t('modal.btn.cancel') });
+		cancelBtn.onclick = () => this.close();
+		this.generateBtn = btnRow.createEl('button', { text: t('modal.btn.generate'), cls: 'mod-cta' });
+		this.generateBtn.onclick = () => {
+			void this.generate();
+		};
+
+		this.updateInstructionUi((this.options.format ?? 'checklist') as FormatId);
+		this.sourceEl.focus();
+	}
+
+	private updateInstructionUi(formatId: FormatId): void {
+		if (formatId === 'custom') {
+			this.instructionSetting.setName(t('modal.instructionCustomName'));
+			this.instructionSetting.setDesc(t('modal.instructionCustomDesc'));
+			this.instructionEl.placeholder = t('modal.instructionCustomPlaceholder');
+		} else {
+			this.instructionSetting.setName(t('modal.instructionExtraName'));
+			this.instructionSetting.setDesc(t('modal.instructionExtraDesc'));
+			this.instructionEl.placeholder = t('modal.instructionExtraPlaceholder');
+		}
+	}
+
+	private showError(message: string): void {
+		if (this.errorEl) this.errorEl.setText(message);
+	}
+
+	private setLoading(loading: boolean): void {
+		this.loading = loading;
+		if (!this.generateBtn) return;
+		this.generateBtn.disabled = loading;
+		this.generateBtn.setText(loading ? t('modal.btn.generating') : t('modal.btn.generate'));
+	}
+
+	private async generate(): Promise<void> {
+		if (this.loading || this.closed) return;
+		const source = this.sourceEl.value.trim();
+		const formatId = (this.formatSelect?.value ?? 'checklist') as FormatId;
+		const instruction = (this.instructionEl?.value ?? '').trim();
+
+		if (!source) {
+			this.showError(t('modal.error.emptySource'));
+			return;
+		}
+		if (formatId === 'custom' && !instruction) {
+			this.showError(t('modal.error.emptyInstruction'));
+			return;
+		}
+		if (!normalizeBaseUrl(this.plugin.settings.baseUrl)) {
+			this.showError(t('ai.error.noBaseUrl'));
+			return;
+		}
+
+		this.showError('');
+		this.setLoading(true);
+		const controller = new AbortController();
+		this.abortController = controller;
+		try {
+			const messages = buildGenerationMessages(formatId, source, instruction);
+			const result = await chatCompletion(this.plugin.getAiConfig(), messages, { signal: controller.signal });
+			if (this.closed) return;
+			if (!result.trim()) throw new Error(t('modal.error.emptyResult'));
+			this.close();
+			new ResultModal(this.app, this.plugin, {
+				content: result.trim(),
+				formatId,
+				source,
+				instruction,
+			}).open();
+		} catch (e) {
+			if (this.closed || e instanceof AiCancelledError || controller.signal.aborted) return;
+			this.showError(errText(e));
+		} finally {
+			if (this.abortController === controller) this.abortController = null;
+			this.setLoading(false);
+		}
+	}
+
+	onClose(): void {
+		this.closed = true;
+		this.abortController?.abort();
+		this.abortController = null;
+		this.contentEl.empty();
+	}
+}
+
+interface ResultData {
+	content: string;
+	formatId: FormatId;
+	source: string;
+	instruction: string;
+}
+
+export class ResultModal extends Modal {
+	private plugin: AiNotesPlugin;
+	private data: ResultData;
+	private resultEl!: HTMLTextAreaElement;
+	private targetLabelEl!: HTMLElement;
+	private insertBtn!: HTMLButtonElement;
+	private targetFile: TFile | null = null;
+	private inserting = false;
+
+	constructor(app: App, plugin: AiNotesPlugin, data: ResultData) {
+		super(app);
+		this.plugin = plugin;
+		this.data = data;
+	}
+
+	onOpen(): void {
+		const { contentEl } = this;
+		this.modalEl.addClass('ai-notes-modal-container');
+		contentEl.addClass('ai-notes-modal');
+		contentEl.createEl('h2', { text: t('modal.result.title') });
+		contentEl.createEl('p', { cls: 'ai-notes-hint', text: t('modal.result.hint') });
+
+		this.resultEl = contentEl.createEl('textarea', { cls: 'ai-notes-result' });
+		this.resultEl.rows = 12;
+		this.resultEl.value = this.data.content;
+
+		const targetBox = contentEl.createDiv({ cls: 'ai-notes-target' });
+		this.targetLabelEl = targetBox.createSpan({
+			cls: 'ai-notes-target-label',
+			text: t('modal.result.noTarget'),
+		});
+		const pickBtn = targetBox.createEl('button', { text: t('modal.btn.chooseNote') });
+		pickBtn.onclick = () => this.pickTarget();
+
+		const btnRow = contentEl.createDiv({ cls: 'ai-notes-buttons' });
+		const backBtn = btnRow.createEl('button', { text: t('modal.btn.back') });
+		backBtn.onclick = () => {
+			this.close();
+			new ProcessModal(this.app, this.plugin, {
+				text: this.data.source,
+				format: this.data.formatId,
+				instruction: this.data.instruction,
+			}).open();
+		};
+		const cancelBtn = btnRow.createEl('button', { text: t('modal.btn.cancel') });
+		cancelBtn.onclick = () => this.close();
+		this.insertBtn = btnRow.createEl('button', { text: t('modal.btn.insert'), cls: 'mod-cta' });
+		this.insertBtn.disabled = true;
+		this.insertBtn.onclick = () => {
+			void this.insert();
+		};
+	}
+
+	private pickTarget(): void {
+		new NotePickerModal(this.app, this.plugin, (file) => {
+			this.targetFile = file;
+			this.targetLabelEl.setText(t('modal.result.targetPrefix', { path: file.path }));
+			this.targetLabelEl.addClass('is-set');
+			this.insertBtn.disabled = false;
+		}).open();
+	}
+
+	private async insert(): Promise<void> {
+		if (this.inserting) return;
+		const content = this.resultEl.value.trim();
+		if (!content) {
+			new Notice(t('modal.error.emptyResultText'));
+			return;
+		}
+		if (!this.targetFile) {
+			new Notice(t('modal.error.noTarget'));
+			return;
+		}
+		this.inserting = true;
+		this.insertBtn.disabled = true;
+		this.insertBtn.setText(t('modal.btn.inserting'));
+		try {
+			const fresh = this.app.vault.getAbstractFileByPath(this.targetFile.path);
+			if (!(fresh instanceof TFile)) throw new Error(t('modal.error.noteGone', { path: this.targetFile.path }));
+			const block = buildInsertBlock(content, this.data.formatId, this.plugin.settings);
+
+			// Активную заметку правим через Editor API: сохраняются курсор, fold-состояние и Undo.
+			const activeView = this.app.workspace.getActiveViewOfType(MarkdownView);
+			if (activeView && activeView.file?.path === fresh.path) {
+				const editor = activeView.editor;
+				const current = editor.getValue();
+				const trailing = (current.match(/\s*$/) ?? [''])[0];
+				const base = current.slice(0, current.length - trailing.length);
+				const insertion = `${base.length > 0 ? '\n\n' : ''}${block}\n`;
+				const from = editor.offsetToPos(base.length);
+				const to = editor.offsetToPos(current.length);
+				editor.replaceRange(insertion, from, to);
+			} else {
+				await this.app.vault.process(fresh, (data) => appendToNote(data, block));
+			}
+			new Notice(t('modal.notice.inserted', { name: fresh.basename }));
+			this.close();
+		} catch (e) {
+			new Notice(t('modal.notice.insertFailed', { err: errText(e) }));
+			this.inserting = false;
+			this.insertBtn.disabled = false;
+			this.insertBtn.setText(t('modal.btn.insert'));
+		}
+	}
+
+	onClose(): void {
+		this.contentEl.empty();
+	}
+}
+
+type NotePickerItem = { kind: 'file'; file: TFile } | { kind: 'create'; name: string };
+
+export class NotePickerModal extends SuggestModal<NotePickerItem> {
+	private plugin: AiNotesPlugin;
+	private onPick: (file: TFile) => void;
+
+	constructor(app: App, plugin: AiNotesPlugin, onPick: (file: TFile) => void) {
+		super(app);
+		this.plugin = plugin;
+		this.onPick = onPick;
+		this.limit = 50;
+		this.setPlaceholder(t('picker.placeholder'));
+		this.emptyStateText = t('picker.empty');
+	}
+
+	getSuggestions(query: string): NotePickerItem[] {
+		const q = query.trim();
+		const files = this.app.vault.getMarkdownFiles();
+		if (!q) {
+			return files
+				.slice()
+				.sort((a, b) => b.stat.mtime - a.stat.mtime)
+				.slice(0, 30)
+				.map((file) => ({ kind: 'file', file }) as NotePickerItem);
+		}
+		const ql = q.toLowerCase();
+		const ranked = files
+			.map((file) => {
+				const title = file.basename.toLowerCase();
+				const path = file.path.toLowerCase();
+				let score = 0;
+				if (title === ql) score = 4;
+				else if (title.startsWith(ql)) score = 3;
+				else if (title.includes(ql)) score = 2;
+				else if (path.includes(ql)) score = 1;
+				return { file, score };
+			})
+			.filter((x) => x.score > 0)
+			.sort((a, b) => b.score - a.score || b.file.stat.mtime - a.file.stat.mtime)
+			.slice(0, 40)
+			.map((x) => ({ kind: 'file', file: x.file }) as NotePickerItem);
+
+		const exactPath = normalizePath(ql.endsWith('.md') ? q : `${q}.md`).toLowerCase();
+		const exactExists = files.some((f) => f.path.toLowerCase() === exactPath);
+		if (!exactExists) ranked.push({ kind: 'create', name: q });
+		return ranked;
+	}
+
+	renderSuggestion(item: NotePickerItem, el: HTMLElement): void {
+		if (item.kind === 'file') {
+			el.createDiv({ cls: 'ai-notes-suggest-title', text: item.file.basename });
+			const folder = item.file.parent?.path;
+			el.createDiv({
+				cls: 'ai-notes-suggest-path',
+				text: folder && folder !== '/' ? folder : t('picker.rootFolder'),
+			});
+		} else {
+			el.createDiv({ cls: 'ai-notes-suggest-title', text: t('picker.createItem', { name: item.name }) });
+			el.createDiv({ cls: 'ai-notes-suggest-path', text: t('picker.createHint') });
+		}
+	}
+
+	onChooseSuggestion(item: NotePickerItem, _evt: MouseEvent | KeyboardEvent): void {
+		if (item.kind === 'file') {
+			this.onPick(item.file);
+			return;
+		}
+		void this.createAndPick(item.name);
+	}
+
+	private async createAndPick(name: string): Promise<void> {
+		try {
+			const file = await this.plugin.createNote(name);
+			this.onPick(file);
+		} catch (e) {
+			new Notice(t('picker.createFailed', { err: errText(e) }));
+		}
+	}
+}

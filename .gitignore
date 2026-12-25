@@ -1,0 +1,14 @@
+# Сборочные артефакты
+main.js
+main.js.map
+
+# Зависимости
+node_modules/
+
+# Сборка и архивы
+dist/
+*.zip
+
+# Локальные данные
+data.json
+.DS_Store
