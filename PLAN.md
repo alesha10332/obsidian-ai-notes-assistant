@@ -45,7 +45,7 @@
 - [x] Добавить `authorUrl` в manifest (https://github.com/alesha10332/obsidian-ai-notes-assistant)
 - [x] Создать GitHub Release по тегу — workflow `Release Obsidian plugin` собрал и опубликовал [1.1.0](https://github.com/alesha10332/obsidian-ai-notes-assistant/releases/tag/1.1.0) с ассетами main.js/manifest.json/styles.css
 - [ ] Привязать GitHub к профилю Obsidian и подать плагин через `community.obsidian.md`
-- [ ] Ответить на замечания ревью и опубликовать
+- [x] Ответить на замечания ревью и опубликовать — [1.1.1](https://github.com/alesha10332/obsidian-ai-notes-assistant/releases/tag/1.1.1) (CI + Release workflow успешны, `eslint-plugin-obsidianmd` 0 замечаний)
 
 ## Журнал выполнения
 - 25.12.2026 — план создан; аудит завершён.
@@ -53,3 +53,4 @@
 - 25.12.2026 — P2 реализованы (1.1.0): сессии чата и экспорт в заметку, вставка ответа в заметку, регенерация, библиотека шаблонов промптов, опциональный семантический ре-ранкинг (эмбеддинги), мобильная CSS-адаптация (390px), Playwright E2E (4 сценария) + job в CI; unit-тесты 55/55, Playwright 4/4 (Edge). Остались только внешние шаги с GitHub/Obsidian-аккаунтами и проверка на физическом мобильном устройстве.
 - 25.12.2026 — GitHub-доступ найден в Credential Manager (alesha10332): создан публичный репозиторий https://github.com/alesha10332/obsidian-ai-notes-assistant, запушены main и тег 1.1.0, GitHub Actions собрал и опубликовал релиз 1.1.0. Остался только вход в Obsidian-аккаунт и подача через community.obsidian.md.
 - 25.12.2026 — по замечаниям авто-ревью каталога выпущен 1.1.1: authorUrl → профиль GitHub; getLanguage() вместо localStorage; декларативные настройки getSettingDefinitions() (minAppVersion 1.13.2); window.setTimeout/clearTimeout и window.fetch; удалён :has в CSS и лишний код; добавлен eslint-plugin-obsidianmd (`npm run lint`, 0 замечаний) и lint в CI; релиз 1.1.1 с описанием. Остался только ручной шаг подачи/повторной проверки в community.obsidian.md под Obsidian-аккаунтом.
+- 25.12.2026 — 1.1.1 запушен (коммит 37cb312, тег 1.1.1): CI и Release Obsidian plugin завершились success, черновик релиза опубликован с описанием и ассетами main.js (468 128 Б), manifest.json (1.1.1, minAppVersion 1.13.2), styles.css; хэши ассетов совпадают с локальной сборкой; ZIP `ai-notes-assistant-1.1.1.zip` (153.6 КБ) обновлён в рабочей папке, плагин синхронизирован в vault «Клык Аида».
