@@ -146,7 +146,8 @@
 /* ---------- Чат в боковой панели ---------- */
 
 .workspace-leaf-content[data-type="ai-notes-chat"] .view-content.ai-chat {
-	padding: 12px 14px;
+	/* нижний запас 27px — высота фиксированного статус-бара Obsidian, иначе кнопка «Отправить» уходит под него */
+	padding: 12px 14px calc(12px + 27px + env(safe-area-inset-bottom, 0px));
 	overflow: hidden;
 	box-sizing: border-box;
 	height: 100%;
@@ -173,11 +174,39 @@
 	font-size: var(--font-ui-medium);
 }
 
-.ai-chat-new {
-	font-size: var(--font-ui-smaller);
-	padding: 2px 8px;
-	height: 26px;
+.ai-chat-header-actions {
+	display: flex;
+	align-items: center;
+	gap: 4px;
 	flex-shrink: 0;
+}
+
+.ai-chat-icon-btn {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	width: 28px;
+	height: 28px;
+	padding: 0;
+	flex-shrink: 0;
+}
+
+.ai-chat-icon-btn svg {
+	width: 16px;
+	height: 16px;
+}
+
+.ai-chat-session-select {
+	width: 100%;
+	min-width: 0;
+	height: 28px;
+}
+
+.ai-chat-template-select {
+	width: 100%;
+	min-width: 0;
+	height: 28px;
+	font-size: var(--font-ui-smaller);
 }
 
 .ai-chat-context-row {
@@ -304,7 +333,9 @@
 	margin-top: 4px;
 }
 
-.ai-chat-copy {
+.ai-chat-copy,
+.ai-chat-insert,
+.ai-chat-regenerate {
 	font-size: var(--font-ui-smaller);
 	padding: 1px 6px;
 	height: 22px;
@@ -342,4 +373,41 @@
 
 .ai-chat-send {
 	align-self: flex-end;
+}
+/* ---------- Узкие окна и мобильная адаптация ---------- */
+@media (max-width: 520px) {
+	.modal.ai-notes-modal-container {
+		width: calc(100vw - 16px);
+		max-width: calc(100vw - 16px);
+	}
+
+	.modal.ai-notes-modal-container .modal-content.ai-notes-modal {
+		padding-left: 12px;
+		padding-right: 12px;
+	}
+
+	.ai-notes-modal .setting-item-control {
+		flex-basis: 100%;
+		justify-content: flex-start;
+	}
+
+	.workspace-leaf-content[data-type="ai-notes-chat"] .view-content.ai-chat {
+		padding: 10px 10px calc(10px + 27px + env(safe-area-inset-bottom, 0px));
+	}
+
+	.ai-chat {
+		gap: 6px;
+	}
+
+	.ai-chat-bubble {
+		padding: 7px 8px;
+	}
+
+	.ai-chat-header {
+		gap: 4px;
+	}
+
+	.ai-chat-title {
+		font-size: var(--font-ui-small);
+	}
 }

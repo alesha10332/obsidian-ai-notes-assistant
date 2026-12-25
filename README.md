@@ -18,21 +18,26 @@ Works with **any OpenAI-compatible API** (OpenAI, OpenRouter, DeepSeek, Ollama, 
 ### Note builder
 - Entry points: ribbon icon, command palette, or right-click on selected text → **AI: process selection…**.
 - Formats: **Checklist**, **Ideas**, **Summary**, or **Custom instruction** (plus an optional extra instruction for presets).
-- Preview modal with editable result; **Back** returns to the form with your source text and format preserved.
+- Built-in **prompt template library** (Meeting notes, Risks & questions, Action plan, Ideas & options, Quick summary) that fills the format and instruction in one click.
+- Preview modal with editable result, **Regenerate**, and **Back** returning to the form with your source text and format preserved.
 - **You choose the target note every time**: search existing notes or type a new note name (supports folders like `Projects/New note`; a folder is created automatically).
 - The result is appended as a new block; existing note content is never overwritten.
 - Optional dated heading, e.g. `## AI: Checklist — 25.12.2026 18:05` (template placeholders `{format}` and `{date}`).
 - Appending to the **active note** uses the Obsidian Editor API, so cursor/folding are preserved and **Ctrl+Z** undoes the insertion.
 
 ### Chat panel
-- Sidebar view with streaming replies, a **Stop** button, copy button, and clickable `[[wiki links]]` in answers.
+- Sidebar view with streaming replies, a **Stop** button, **Regenerate**, **Copy**, **To note** (append answer to any chosen note via the note picker) and clickable `[[wiki links]]` in answers.
+- **Multiple sessions**: create a new chat without losing previous ones, switch between conversations in the session selector, delete the current session with confirmation; titles are derived from the first question (up to 20 sessions, 40 messages each; optional persistence).
+- **Export chat** to a Markdown note (folder configurable, default `AI Chats`; includes title, date, messages, sources and wiki links).
+- **Prompt templates** in the chat composer (fills the input with a ready instruction).
 - Context modes:
   - **Current note** — last active Markdown note (truncated to the context limit);
   - **Selected text** — current editor selection;
-  - **Search notes** — local full-text search over the vault; top relevant notes and excerpts are sent as context, and sources are shown under the answer;
+  - **Search notes** — local full-text search over the vault (MiniSearch + Snowball stemmers RU/EN); top relevant notes and excerpts are sent as context, and sources are shown under the answer. Optional **semantic search** re-ranks the lexical candidates with embeddings via `{Base URL}/embeddings` (off by default; falls back to lexical ranking on errors);
   - **No context** — ordinary AI chat for any question.
-- Optional chat history persistence (last 40 messages, saved in the plugin's `data.json`); **New chat** asks for confirmation before clearing.
+- Optional chat history persistence (sessions and up to 40 messages per session in the plugin's `data.json`); **New chat** creates a new session, **Delete** asks for confirmation.
 - Full UI and prompts are available in **Russian and English** (automatic by Obsidian language or a manual override in settings).
+- Responsive modal and chat layouts for narrow/mobile viewports (tested at 390px in Playwright).
 
 ### Reliability and compatibility
 - Request **timeout** and **cancellation** (`AbortController`); closing the builder modal while generating aborts the request and never pops up a late result.
@@ -82,7 +87,10 @@ Open **Settings → AI Notes Assistant** and configure:
 | **Interface language** | Auto / Русский / English |
 | **Temperature / Send temperature / Max tokens / Timeout** | Request options. Disable *Send temperature* for reasoning models that reject the parameter |
 | **Context limit (characters)** | Maximum characters of notes sent with a chat question (default 16000) |
-| **Save chat history** | Persist the last 40 messages in the plugin `data.json` |
+| **Save chat history** | Persist sessions and the last 40 messages per session in the plugin `data.json` |
+| **Semantic search (embeddings)** | Optional: re-rank retrieved notes via `{Base URL}/embeddings` (off by default; see Network & privacy) |
+| **Embeddings model** | e.g. `text-embedding-3-small` (OpenAI), `nomic-embed-text` (Ollama), `bge-m3` |
+| **Chat export folder** | Folder for Markdown notes created by chat export (default `AI Chats`; empty — vault root) |
 | **Dated heading / Heading template** | Formatting of the block appended to notes |
 | **Test connection** | Calls `GET {Base URL}/models` and reports the result |
 
@@ -101,15 +109,18 @@ Provider notes:
 ### Note builder
 1. Select text in a note and use the context menu **AI: process selection…**, or click the ✨ ribbon icon / command **Add to notes with AI…**.
 2. Edit the source text, choose a format, optionally add an instruction. `Ctrl+Enter` (macOS: `Cmd+Enter`) generates.
-3. Review/edit the Markdown result, click **Choose note…**, search or type a new name, then **Add to note**.
-4. The block is appended to the end of the note. A notice confirms the target note name.
+3. Choose a template or format, edit the source text, optionally add an instruction. `Ctrl+Enter` (macOS: `Cmd+Enter`) generates.
+4. Review/edit the Markdown result (use **Regenerate** for another variant), click **Choose note…**, search or type a new name, then **Add to note**.
+5. The block is appended to the end of the note. A notice confirms the target note name.
 
 ### Chat
 - Open the chat via the 💬 ribbon icon or command **Open AI notes chat**.
 - Pick a context mode at the top; the hint line shows what will be sent (current note name, selection length, number of notes, etc.).
+- Use the session selector to switch conversations; **+** creates a new chat, **trash** deletes the current one after confirmation, **download** exports the active chat to a Markdown note.
+- The template selector above the input fills the composer with a ready instruction.
 - `Enter` sends; `Shift+Enter` inserts a new line; while an answer is streaming the button becomes **Stop**.
-- Sources of retrieved notes are shown under the answer as clickable links; **Copy** copies the answer Markdown.
-- **New chat** clears history after confirmation.
+- Under each assistant answer: **Sources** (clickable links), **Copy**, **To note** (append answer to a chosen note) and **Regenerate** for the last answer.
+- **New chat** starts a new session without deleting old ones; **Delete** removes the current session after confirmation.
 
 ---
 
@@ -119,12 +130,13 @@ This section is a mandatory disclosure of network access and data handling.
 
 **What stays local**
 - Note indexing and search (MiniSearch + Snowball stemmers) run entirely inside Obsidian; search queries and note contents are not sent anywhere for indexing.
-- Settings, search index cache (in memory), and optional chat history (up to 40 messages in `.obsidian/plugins/ai-notes-assistant/data.json` when *Save chat history* is enabled; error messages are not saved).
+- Settings, search index cache (in memory), optional chat sessions (up to 20 sessions with up to 40 messages each in `.obsidian/plugins/ai-notes-assistant/data.json` when *Save chat history* is enabled; error messages are not saved), and embeddings cache (in memory only).
 - The API key is read from Obsidian SecretStorage and never written to notes, logs, or `data.json`.
 
 **What is sent to the configured API endpoint**
 - When generating a note: the source text, the selected format/instruction, and the model parameters.
 - When using chat: your question, up to 20 recent non-error messages (trimmed to a character budget), and the context selected by the context mode — the current note text, selected fragment, or excerpts of up to 5 relevant notes from the vault (all truncated to the *Context limit*).
+- **When Semantic search (embeddings) is enabled** (off by default): your question and excerpts (up to ~1600 characters each) of up to 12 candidate notes returned by the lexical search are sent to `{Base URL}/embeddings` for the configured embeddings model; the resulting vectors are cached in memory for the current session. If the embeddings request fails, the plugin silently falls back to lexical ranking.
 - The API key (if configured) is sent only in the `Authorization: Bearer …` header to that endpoint.
 - The plugin makes no other network requests: no analytics, telemetry, ads, remote code loading, fonts, or update checks.
 
@@ -196,40 +208,46 @@ Endpoints: `GET /health`, `GET /v1/models`, `POST /v1/chat/completions` (JSON or
 ```bash
 npm ci
 npm run typecheck   # tsc --noEmit (src + tests)
-npm test            # Vitest: i18n parity, utils, API client, retrieval
+npm test            # Vitest: 55 unit tests
+npm run test:e2e    # Playwright: 4 E2E scenarios (builds harness + mock server automatically)
 npm run build       # typecheck + minified main.js (esbuild)
 npm run package     # dist/ai-notes-assistant/, dist/opencode-bridge/, ZIP
 ```
+
+Playwright uses the installed Edge/Chrome when `PLAYWRIGHT_CHANNEL=msedge` (or `chrome`) is set; otherwise run `npx playwright install chromium` once.
 
 Project layout:
 
 ```
 src/
-  main.ts        plugin lifecycle, commands, settings loading/migration, note creation
-  ai.ts          OpenAI-compatible client: requestUrl + fetch SSE streaming, timeouts, cancellation
-  retrieval.ts   MiniSearch index + Snowball stemmers, chat context builder
-  modals.ts      note builder, result preview, note picker
-  chatView.ts    sidebar chat view (streaming, stop, persistence, clear confirmation)
-  settings.ts    settings tab (SecretStorage, request options, note formatting)
-  i18n.ts        RU/EN dictionaries and locale detection
-  types.ts       settings, formats, chat types
-  utils.ts       pure helpers: append, sanitize note names, wiki links, date formatting
-tests/           Vitest unit tests (mock Obsidian API)
-scripts/         package.mjs, opencode-openai-bridge.mjs, start-bridge.cmd (shipped);
-                 dev/ contains CDP E2E scripts and mock server
-docs/screenshots README images
-.github/         CI and release workflows
+  main.ts          plugin lifecycle, commands, settings migration, sessions, chat export, note creation
+  ai.ts            OpenAI-compatible client: requestUrl + fetch SSE streaming, timeouts, cancellation
+  retrieval.ts     MiniSearch + Snowball index, optional semantic re-rank, chat context builder
+  embeddings.ts    OpenAI-compatible /embeddings client + cosine similarity
+  modals.ts        note builder (templates, formats), result (regenerate), note picker
+  chatView.ts      sidebar chat: streaming, stop, sessions, export, to-note, regenerate, templates
+  chatSessions.ts  session model, normalization, trimming, Markdown export
+  templates.ts     localized prompt template library
+  insert.ts        append block via Editor API (active note) or Vault.process
+  settings.ts      settings tab (SecretStorage, request options, chat, formatting)
+  i18n.ts          RU/EN dictionaries and locale detection
+  types.ts         settings, formats, chat types
+  utils.ts         pure helpers: append, sanitize note names, wiki links, date formatting
+tests/             55 Vitest unit tests (mock Obsidian API)
+tests/e2e/         Playwright harness, mock Obsidian API, mock SSE/embeddings server, 4 specs
+scripts/           package.mjs, opencode-openai-bridge.mjs, start-bridge.cmd (shipped);
+                   dev/ contains CDP E2E scripts for a live Obsidian window and mock server
+docs/screenshots   README images
+.github/           CI (unit + Playwright E2E) and release workflows
 ```
-
-The dev-only E2E scripts in `scripts/dev/` drive a real Obsidian window over the Chrome DevTools Protocol (`--remote-debugging-port=9222`) and are not part of the plugin bundle.
 
 ## Known limitations
 
-- Search is lexical (full-text + stemming), not semantic embeddings.
-- Chat history is a single session (last 40 messages), not multiple conversations; not synced across devices.
+- Search is lexical (full-text + Snowball stemming); semantic search is an optional embedding **re-ranking of the top lexical candidates**, not a full vector database (notes with no lexical overlap at all are not discovered semantically).
+- Chat history keeps up to 20 sessions with 40 messages each; it is not synced across devices.
 - OpenCode bridge uses the OpenCode default model unless `OPENCODE_BRIDGE_MODEL` is set and does not stream token-by-token (OpenCode CLI returns the full answer once).
 - Direct API streaming requires CORS support from the provider; otherwise the plugin automatically uses non-streaming `requestUrl`.
-- Tested on Obsidian 1.16.2 (Windows desktop). Mobile support relies on standard Obsidian APIs but has not been verified on a physical device.
+- Tested on Obsidian 1.16.2 (Windows desktop); the 390px layout is tested in Playwright, but a physical mobile device has not been used for verification.
 
 ## Contributing
 

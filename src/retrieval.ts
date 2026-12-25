@@ -3,7 +3,8 @@ import MiniSearch from 'minisearch';
 import * as snowball from 'snowball-stemmers';
 import { ChatContextMode } from './types';
 import { t } from './i18n';
-import { truncateText } from './utils';
+import { clamp, truncateText } from './utils';
+import { cosineSimilarity } from './embeddings';
 
 export interface RetrievedNote {
 	path: string;
@@ -16,6 +17,16 @@ export interface ChatContextResult {
 	context: string;
 	/** Пути заметок без .md — для источников и викиссылок. */
 	sources: string[];
+}
+
+/** Функция получения эмбеддингов для семантического ре-ранжирования. */
+export type Embedder = (texts: string[]) => Promise<number[][]>;
+
+export interface SearchOptions {
+	embedder?: Embedder;
+	semanticWeight?: number;
+	/** Ключ модели эмбеддингов для кэша (например, baseUrl|model). */
+	embeddingCacheKey?: string;
 }
 
 const STOP_WORDS = new Set([
@@ -108,6 +119,7 @@ function makeExcerpt(content: string, query: string, maxChars: number): string {
 export class VaultIndex {
 	private mini: MiniSearch<{ id: string; title: string; content: string }>;
 	private docs = new Map<string, CachedDoc>();
+	private embeddingCache = new Map<string, number[]>();
 
 	constructor() {
 		this.mini = new MiniSearch({
@@ -170,23 +182,68 @@ export class VaultIndex {
 		}
 	}
 
-	async search(app: App, query: string, maxNotes = 5, excerptChars = 2600): Promise<RetrievedNote[]> {
+	async search(
+		app: App,
+		query: string,
+		maxNotes = 5,
+		excerptChars = 2600,
+		options: SearchOptions = {},
+	): Promise<RetrievedNote[]> {
 		const q = (query ?? '').trim();
 		if (!q || tokenizeQuery(q).length === 0) return [];
 		await this.sync(app);
-		const results = this.mini.search(q);
-		return results.slice(0, maxNotes).map((r) => {
+		const lexical = this.mini.search(q);
+		if (lexical.length === 0) return [];
+		const limit = options.embedder ? Math.max(maxNotes * 3, 12) : maxNotes;
+		const candidates = lexical.slice(0, limit).map((r) => {
 			const id = String(r.id);
 			const doc = this.docs.get(id);
 			const path = id.replace(/\.md$/i, '');
 			const title = doc?.title ?? path.split('/').pop() ?? path;
 			return {
+				id,
+				doc,
 				path,
 				title,
-				text: makeExcerpt(doc?.content ?? '', q, excerptChars),
+				excerpt: makeExcerpt(doc?.content ?? '', q, excerptChars),
 				score: r.score,
 			};
 		});
+
+		if (options.embedder && candidates.length > 1) {
+			try {
+				const keyFor = (c: (typeof candidates)[number]): string =>
+					`${options.embeddingCacheKey ?? 'default'}:${c.id}:${c.doc?.mtime ?? 0}:${c.doc?.size ?? 0}`;
+				const missing = candidates.filter((c) => !this.embeddingCache.has(keyFor(c)));
+				const texts = [
+					q,
+					...missing.map((c) => `${c.title}\n${(c.doc?.content ?? '').slice(0, 1600)}`),
+				];
+				const vectors = await options.embedder(texts);
+				if (!Array.isArray(vectors) || vectors.length !== texts.length) {
+					throw new Error('Invalid embeddings result');
+				}
+				const queryVector = vectors[0];
+				missing.forEach((c, i) => this.embeddingCache.set(keyFor(c), vectors[i + 1]));
+				const maxLexical = Math.max(...candidates.map((c) => c.score), 1e-9);
+				const weight = clamp(options.semanticWeight ?? 0.5, 0, 1);
+				for (const c of candidates) {
+					const vec = this.embeddingCache.get(keyFor(c));
+					const semantic = vec ? Math.max(0, cosineSimilarity(queryVector, vec)) : 0;
+					c.score = (1 - weight) * (c.score / maxLexical) + weight * semantic;
+				}
+				candidates.sort((a, b) => b.score - a.score);
+			} catch {
+				// Семантический ре-ранкинг опционален: при ошибке остаётся лексический порядок.
+			}
+		}
+
+		return candidates.slice(0, maxNotes).map((c) => ({
+			path: c.path,
+			title: c.title,
+			text: c.excerpt,
+			score: c.score,
+		}));
 	}
 
 	get indexedCount(): number {
@@ -205,7 +262,7 @@ export async function retrieveNotes(
 	return index.search(app, query, maxNotes, excerptChars);
 }
 
-export interface ChatContextOptions {
+export interface ChatContextOptions extends SearchOptions {
 	index?: VaultIndex;
 	/** Максимум символов контекста, отправляемых в модель. */
 	maxContextChars?: number;
@@ -250,7 +307,11 @@ export async function buildChatContext(
 	const index = options.index ?? new VaultIndex();
 	const maxNotes = 5;
 	const perNote = Math.min(2600, Math.max(500, Math.floor(maxChars / maxNotes)));
-	const notes = await index.search(app, query, maxNotes, perNote);
+	const notes = await index.search(app, query, maxNotes, perNote, {
+		embedder: options.embedder,
+		semanticWeight: options.semanticWeight,
+		embeddingCacheKey: options.embeddingCacheKey,
+	});
 	if (notes.length === 0) return { context: t('retrieval.nothingFound'), sources: [] };
 	const blocks = notes.map(
 		(n) => `${t('retrieval.noteHeader', { name: n.title, path: n.path })}\n\n${n.text}`,

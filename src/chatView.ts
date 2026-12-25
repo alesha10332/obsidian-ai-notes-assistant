@@ -1,35 +1,51 @@
-import { ItemView, MarkdownRenderer, Modal, Notice, WorkspaceLeaf } from 'obsidian';
+import { ItemView, MarkdownRenderer, Modal, Notice, TFile, WorkspaceLeaf, setIcon } from 'obsidian';
 import type AiNotesPlugin from './main';
 import { AiCancelledError, buildChatMessages, chatCompletion, normalizeBaseUrl } from './ai';
 import { buildChatContext } from './retrieval';
 import { ChatContextMode, ChatMessage } from './types';
-import { errText, wikiLinkForPath } from './utils';
+import { buildInsertBlock, errText, wikiLinkForPath } from './utils';
 import { t } from './i18n';
+import { NotePickerModal } from './modals';
+import { insertBlockIntoNote } from './insert';
+import { sortSessionsByRecent } from './chatSessions';
+import { getTemplates } from './templates';
 
 export const VIEW_TYPE_AI_CHAT = 'ai-notes-chat';
 
 const CONTEXT_MODES: ChatContextMode[] = ['current', 'selection', 'vault', 'none'];
 
-class ClearChatModal extends Modal {
-	private onConfirm: () => void;
+class ConfirmModal extends Modal {
+	private titleText: string;
+	private bodyText: string;
+	private confirmLabel: string;
+	private onConfirm: () => void | Promise<void>;
 
-	constructor(app: AiNotesPlugin['app'], onConfirm: () => void) {
+	constructor(
+		app: AiNotesPlugin['app'],
+		titleText: string,
+		bodyText: string,
+		confirmLabel: string,
+		onConfirm: () => void | Promise<void>,
+	) {
 		super(app);
+		this.titleText = titleText;
+		this.bodyText = bodyText;
+		this.confirmLabel = confirmLabel;
 		this.onConfirm = onConfirm;
 	}
 
 	onOpen(): void {
 		this.modalEl.addClass('ai-notes-modal-container');
 		this.contentEl.addClass('ai-notes-modal');
-		this.contentEl.createEl('h2', { text: t('chat.clearTitle') });
-		this.contentEl.createEl('p', { cls: 'ai-notes-hint', text: t('chat.clearText') });
+		this.contentEl.createEl('h2', { text: this.titleText });
+		this.contentEl.createEl('p', { cls: 'ai-notes-hint', text: this.bodyText });
 		const row = this.contentEl.createDiv({ cls: 'ai-notes-buttons' });
 		const cancel = row.createEl('button', { text: t('chat.btn.cancel') });
 		cancel.onclick = () => this.close();
-		const confirm = row.createEl('button', { text: t('chat.clearConfirm'), cls: 'mod-warning' });
+		const confirm = row.createEl('button', { text: this.confirmLabel, cls: 'mod-warning' });
 		confirm.onclick = () => {
 			this.close();
-			this.onConfirm();
+			void this.onConfirm();
 		};
 	}
 
@@ -45,6 +61,8 @@ export class AiChatView extends ItemView {
 	private inputEl!: HTMLTextAreaElement;
 	private sendBtn!: HTMLButtonElement;
 	private modeSelect!: HTMLSelectElement;
+	private sessionSelect!: HTMLSelectElement;
+	private templateSelect!: HTMLSelectElement;
 	private contextHintEl!: HTMLElement;
 	private busy = false;
 	private hintTimer: number | null = null;
@@ -74,20 +92,29 @@ export class AiChatView extends ItemView {
 
 		const header = root.createDiv({ cls: 'ai-chat-header' });
 		header.createDiv({ cls: 'ai-chat-title', text: t('chat.title') });
-		const newBtn = header.createEl('button', { cls: 'ai-chat-new', text: t('chat.new') });
-		newBtn.setAttr('aria-label', t('chat.newTitle'));
+		const actions = header.createDiv({ cls: 'ai-chat-header-actions' });
+		const makeIconButton = (icon: string, cls: string, label: string): HTMLButtonElement => {
+			const btn = actions.createEl('button', { cls: `ai-chat-icon-btn ${cls}` });
+			btn.setAttr('aria-label', label);
+			btn.setAttr('title', label);
+			setIcon(btn, icon);
+			return btn;
+		};
+		const newBtn = makeIconButton('plus', 'ai-chat-new', t('chat.newSessionTitle'));
 		newBtn.onclick = () => {
-			if (this.busy) return;
-			if (this.plugin.chatHistory.length === 0) {
-				this.inputEl.focus();
-				return;
-			}
-			new ClearChatModal(this.app, () => {
-				this.plugin.chatHistory = [];
-				void this.plugin.persistChatHistory();
-				this.renderMessages();
-				this.inputEl.focus();
-			}).open();
+			void this.createNewSession();
+		};
+		const exportBtn = makeIconButton('download', 'ai-chat-export', t('chat.exportTitle'));
+		exportBtn.onclick = () => {
+			void this.exportChat();
+		};
+		const deleteBtn = makeIconButton('trash-2', 'ai-chat-delete', t('chat.deleteBtnTitle'));
+		deleteBtn.onclick = () => this.confirmDeleteSession();
+
+		this.sessionSelect = root.createEl('select', { cls: 'ai-chat-session-select' });
+		this.sessionSelect.setAttr('aria-label', t('chat.title'));
+		this.sessionSelect.onchange = () => {
+			void this.onSessionChange();
 		};
 
 		const ctxRow = root.createDiv({ cls: 'ai-chat-context-row' });
@@ -107,6 +134,21 @@ export class AiChatView extends ItemView {
 		this.messagesEl = root.createDiv({ cls: 'ai-chat-messages' });
 
 		const composer = root.createDiv({ cls: 'ai-chat-composer' });
+		this.templateSelect = composer.createEl('select', { cls: 'ai-chat-template-select' });
+		const placeholderOpt = this.templateSelect.createEl('option', { text: t('chat.template.placeholder') });
+		placeholderOpt.value = '';
+		for (const tpl of getTemplates()) {
+			const opt = this.templateSelect.createEl('option', { text: tpl.label });
+			opt.value = tpl.id;
+		}
+		this.templateSelect.onchange = () => {
+			const tpl = getTemplates().find((x) => x.id === this.templateSelect.value);
+			if (tpl) {
+				this.inputEl.value = tpl.instruction;
+				this.inputEl.focus();
+			}
+			this.templateSelect.value = '';
+		};
 		this.inputEl = composer.createEl('textarea', { cls: 'ai-chat-input' });
 		this.inputEl.rows = 3;
 		this.inputEl.placeholder = t('chat.placeholder');
@@ -126,6 +168,7 @@ export class AiChatView extends ItemView {
 		this.registerEvent(this.app.workspace.on('editor-change', () => this.updateContextHintSoon()));
 		this.registerDomEvent(window, 'focus', () => this.updateContextHintSoon());
 
+		this.renderSessionSelect();
 		this.renderMessages();
 		this.updateContextHint();
 		this.inputEl.focus();
@@ -164,6 +207,96 @@ export class AiChatView extends ItemView {
 		this.sendBtn.toggleClass('mod-cta', !busy);
 	}
 
+	private renderSessionSelect(): void {
+		if (!this.sessionSelect) return;
+		const sessions = sortSessionsByRecent(this.plugin.chatSessions);
+		this.sessionSelect.empty();
+		for (const session of sessions) {
+			const opt = this.sessionSelect.createEl('option', {
+				text: session.title.trim() || t('chat.untitled'),
+			});
+			opt.value = session.id;
+		}
+		this.sessionSelect.value = this.plugin.activeSession.id;
+	}
+
+	private async createNewSession(): Promise<void> {
+		if (this.busy) return;
+		if (this.plugin.activeSession.messages.length === 0) {
+			this.inputEl.focus();
+			return;
+		}
+		await this.plugin.createNewChatSession();
+		this.renderSessionSelect();
+		this.renderMessages();
+		this.updateContextHint();
+		this.inputEl.focus();
+	}
+
+	private async onSessionChange(): Promise<void> {
+		if (this.busy) {
+			this.renderSessionSelect();
+			return;
+		}
+		await this.plugin.selectChatSession(this.sessionSelect.value);
+		this.renderMessages();
+		this.updateContextHint();
+		this.inputEl.focus();
+	}
+
+	private confirmDeleteSession(): void {
+		if (this.busy) return;
+		const sessionId = this.plugin.activeSession.id;
+		new ConfirmModal(this.app, t('chat.deleteTitle'), t('chat.deleteText'), t('chat.deleteConfirm'), async () => {
+			await this.plugin.deleteChatSession(sessionId);
+			this.renderSessionSelect();
+			this.renderMessages();
+			this.updateContextHint();
+			this.inputEl.focus();
+		}).open();
+	}
+
+	private async exportChat(): Promise<void> {
+		const session = this.plugin.activeSession;
+		if (!session.messages.some((m) => !m.error && m.content.trim())) {
+			new Notice(t('chat.exportEmpty'));
+			return;
+		}
+		try {
+			const file = await this.plugin.exportActiveChat();
+			if (file) new Notice(t('chat.exported', { name: file.path }));
+		} catch (e) {
+			new Notice(t('chat.exportFailed', { err: errText(e) }));
+		}
+	}
+
+	private async insertAnswer(file: TFile, content: string): Promise<void> {
+		try {
+			const block = buildInsertBlock(content, 'custom', this.plugin.settings);
+			await insertBlockIntoNote(this.app, file, block);
+			new Notice(t('chat.inserted', { name: file.basename }));
+		} catch (e) {
+			new Notice(t('modal.notice.insertFailed', { err: errText(e) }));
+		}
+	}
+
+	private regenerateLast(): void {
+		if (this.busy) return;
+		const messages = this.plugin.activeSession.messages;
+		let idx = -1;
+		for (let i = messages.length - 1; i >= 0; i--) {
+			if (messages[i].role === 'user') {
+				idx = i;
+				break;
+			}
+		}
+		if (idx < 0) return;
+		const text = messages[idx].content;
+		messages.splice(idx);
+		this.inputEl.value = text;
+		void this.send();
+	}
+
 	private updateContextHintSoon(): void {
 		if (this.hintTimer !== null) window.clearTimeout(this.hintTimer);
 		this.hintTimer = window.setTimeout(() => {
@@ -187,6 +320,9 @@ export class AiChatView extends ItemView {
 		}
 		if (this.mode === 'vault') {
 			const count = this.app.vault.getMarkdownFiles().length;
+			if (this.plugin.settings.semanticSearch && this.plugin.settings.embeddingsModel.trim()) {
+				return t('chat.hint.vaultSemantic', { n: count });
+			}
 			return t('chat.hint.vault', { n: count });
 		}
 		return t('chat.hint.none');
@@ -205,19 +341,19 @@ export class AiChatView extends ItemView {
 	private renderMessages(): void {
 		if (!this.messagesEl) return;
 		this.messagesEl.empty();
-		const history = this.plugin.chatHistory;
-		if (history.length === 0) {
+		const messages = this.plugin.activeSession.messages;
+		if (messages.length === 0) {
 			const empty = this.messagesEl.createDiv({ cls: 'ai-chat-empty' });
 			empty.createDiv({ cls: 'ai-chat-empty-title', text: t('chat.emptyTitle') });
 			empty.createDiv({ cls: 'ai-chat-empty-text', text: t('chat.emptyText') });
 			return;
 		}
-		for (const msg of history) this.renderMessage(msg);
+		messages.forEach((msg, index) => this.renderMessage(msg, index, messages.length));
 		this.scrollToBottom();
 		window.setTimeout(() => this.scrollToBottom(), 60);
 	}
 
-	private renderMessage(msg: ChatMessage): void {
+	private renderMessage(msg: ChatMessage, index: number, total: number): void {
 		const row = this.messagesEl.createDiv({
 			cls: `ai-chat-msg ai-chat-msg-${msg.role}${msg.error ? ' is-error' : ''}`,
 		});
@@ -227,6 +363,7 @@ export class AiChatView extends ItemView {
 		} else {
 			bubble.setText(msg.content);
 		}
+		const isLast = index === total - 1;
 		if (msg.role === 'assistant' && !msg.error) {
 			const footer = row.createDiv({ cls: 'ai-chat-actions' });
 			if (msg.sources && msg.sources.length > 0) {
@@ -243,6 +380,23 @@ export class AiChatView extends ItemView {
 						// ignore clipboard errors
 					});
 			};
+			const insertBtn = footer.createEl('button', { cls: 'ai-chat-insert', text: t('chat.insertBtn') });
+			insertBtn.setAttr('title', t('chat.insertBtnTitle'));
+			insertBtn.onclick = () => {
+				new NotePickerModal(this.app, this.plugin, (file) => {
+					void this.insertAnswer(file, msg.content);
+				}).open();
+			};
+			if (isLast) {
+				const regenBtn = footer.createEl('button', { cls: 'ai-chat-regenerate', text: t('chat.regenerate') });
+				regenBtn.setAttr('title', t('chat.regenerateTitle'));
+				regenBtn.onclick = () => this.regenerateLast();
+			}
+		} else if (msg.error && isLast) {
+			const footer = row.createDiv({ cls: 'ai-chat-actions' });
+			const regenBtn = footer.createEl('button', { cls: 'ai-chat-regenerate', text: t('chat.regenerate') });
+			regenBtn.setAttr('title', t('chat.regenerateTitle'));
+			regenBtn.onclick = () => this.regenerateLast();
 		}
 	}
 
@@ -259,8 +413,10 @@ export class AiChatView extends ItemView {
 		this.busy = true;
 		this.setBusyUi(true);
 
+		const session = this.plugin.activeSession;
 		const userMsg: ChatMessage = { role: 'user', content: text };
-		this.plugin.chatHistory.push(userMsg);
+		this.plugin.appendChatMessage(userMsg);
+		this.renderSessionSelect();
 		this.renderMessages();
 		void this.plugin.persistChatHistory().catch(() => undefined);
 
@@ -276,17 +432,25 @@ export class AiChatView extends ItemView {
 		const signal = controller.signal;
 		let streamed = '';
 		let streamStarted = false;
+		let sources: string[] = [];
 
 		try {
+			const embedder = this.plugin.getEmbedder();
 			const ctx = await buildChatContext(
 				this.app,
 				this.mode,
 				text,
 				this.plugin.getMarkdownViewForContext(),
-				{ index: this.plugin.index, maxContextChars: this.plugin.settings.contextChars },
+				{
+					index: this.plugin.index,
+					maxContextChars: this.plugin.settings.contextChars,
+					embedder,
+					embeddingCacheKey: embedder ? this.plugin.getEmbeddingCacheKey() : undefined,
+				},
 			);
+			sources = ctx.sources;
 			if (signal.aborted) throw new AiCancelledError();
-			const historyBefore = this.plugin.chatHistory.slice(0, -1);
+			const historyBefore = session.messages.slice(0, -1);
 			const messages = buildChatMessages({
 				history: historyBefore,
 				userText: text,
@@ -309,23 +473,23 @@ export class AiChatView extends ItemView {
 			const finalText = (answer || streamed).trim();
 			if (!finalText) throw new Error(t('ai.error.emptyResponse'));
 			typingEl.remove();
-			this.plugin.chatHistory.push({ role: 'assistant', content: finalText, sources: ctx.sources });
+			this.plugin.appendChatMessage({ role: 'assistant', content: finalText, sources });
 			void this.plugin.persistChatHistory().catch(() => undefined);
 		} catch (e) {
 			typingEl.remove();
 			if (e instanceof AiCancelledError || signal.aborted) {
 				if (streamed.trim()) {
-					this.plugin.chatHistory.push({
+					this.plugin.appendChatMessage({
 						role: 'assistant',
 						content: `${streamed.trim()}\n\n… (${t('chat.stopped').toLowerCase()})`,
-						sources: [],
+						sources,
 					});
 					void this.plugin.persistChatHistory().catch(() => undefined);
 				} else {
 					new Notice(t('chat.stopped'));
 				}
 			} else {
-				this.plugin.chatHistory.push({
+				this.plugin.appendChatMessage({
 					role: 'assistant',
 					content: t('chat.errorPrefix', { err: errText(e) }),
 					error: true,
@@ -336,6 +500,7 @@ export class AiChatView extends ItemView {
 			this.busy = false;
 			this.setBusyUi(false);
 			if (typingEl.isConnected) typingEl.remove();
+			this.renderSessionSelect();
 			this.renderMessages();
 			this.inputEl.focus();
 		}

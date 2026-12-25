@@ -1,8 +1,10 @@
-import { App, MarkdownView, Modal, Notice, Setting, SuggestModal, TFile, normalizePath } from 'obsidian';
+import { App, Modal, Notice, Setting, SuggestModal, TFile, normalizePath } from 'obsidian';
 import type AiNotesPlugin from './main';
 import { FORMAT_IDS, FormatId, getFormat } from './types';
 import { AiCancelledError, buildGenerationMessages, chatCompletion, normalizeBaseUrl } from './ai';
-import { appendToNote, buildInsertBlock, errText } from './utils';
+import { buildInsertBlock, errText } from './utils';
+import { insertBlockIntoNote } from './insert';
+import { getTemplates } from './templates';
 import { t } from './i18n';
 
 export interface ProcessOptions {
@@ -51,9 +53,27 @@ export class ProcessModal extends Modal {
 		});
 
 		new Setting(contentEl)
+			.setName(t('modal.templateName'))
+			.setDesc(t('modal.templateDesc'))
+			.addDropdown((dd) => {
+				dd.selectEl.addClass('ai-notes-template-select');
+				dd.addOption('', t('template.none'));
+				for (const tpl of getTemplates()) dd.addOption(tpl.id, tpl.label);
+				dd.setValue('');
+				dd.onChange((value) => {
+					const tpl = getTemplates().find((x) => x.id === value);
+					if (!tpl) return;
+					if (this.formatSelect) this.formatSelect.value = tpl.format;
+					if (this.instructionEl) this.instructionEl.value = tpl.instruction;
+					this.updateInstructionUi(tpl.format);
+				});
+			});
+
+		new Setting(contentEl)
 			.setName(t('modal.formatName'))
 			.setDesc(t('modal.formatDesc'))
 			.addDropdown((dd) => {
+				dd.selectEl.addClass('ai-notes-format-select');
 				for (const id of FORMAT_IDS) dd.addOption(id, getFormat(id).label);
 				dd.setValue(this.options.format ?? 'checklist');
 				dd.onChange((value) => this.updateInstructionUi(value as FormatId));
@@ -61,6 +81,7 @@ export class ProcessModal extends Modal {
 			});
 
 		this.instructionSetting = new Setting(contentEl).addText((text) => {
+			text.inputEl.addClass('ai-notes-instruction');
 			text.setValue(this.options.instruction ?? '');
 			text.onChange((value) => {
 				this.instructionEl.value = value;
@@ -176,8 +197,10 @@ export class ResultModal extends Modal {
 	private resultEl!: HTMLTextAreaElement;
 	private targetLabelEl!: HTMLElement;
 	private insertBtn!: HTMLButtonElement;
+	private regenBtn!: HTMLButtonElement;
 	private targetFile: TFile | null = null;
 	private inserting = false;
+	private regenerating = false;
 
 	constructor(app: App, plugin: AiNotesPlugin, data: ResultData) {
 		super(app);
@@ -201,7 +224,7 @@ export class ResultModal extends Modal {
 			cls: 'ai-notes-target-label',
 			text: t('modal.result.noTarget'),
 		});
-		const pickBtn = targetBox.createEl('button', { text: t('modal.btn.chooseNote') });
+		const pickBtn = targetBox.createEl('button', { text: t('modal.btn.chooseNote'), cls: 'ai-notes-choose-note' });
 		pickBtn.onclick = () => this.pickTarget();
 
 		const btnRow = contentEl.createDiv({ cls: 'ai-notes-buttons' });
@@ -216,11 +239,37 @@ export class ResultModal extends Modal {
 		};
 		const cancelBtn = btnRow.createEl('button', { text: t('modal.btn.cancel') });
 		cancelBtn.onclick = () => this.close();
-		this.insertBtn = btnRow.createEl('button', { text: t('modal.btn.insert'), cls: 'mod-cta' });
+		this.regenBtn = btnRow.createEl('button', { text: t('modal.regenerate'), cls: 'ai-notes-regenerate' });
+		this.regenBtn.onclick = () => {
+			void this.regenerate();
+		};
+		this.insertBtn = btnRow.createEl('button', { text: t('modal.btn.insert'), cls: 'mod-cta ai-notes-insert' });
 		this.insertBtn.disabled = true;
 		this.insertBtn.onclick = () => {
 			void this.insert();
 		};
+	}
+
+	private async regenerate(): Promise<void> {
+		if (this.regenerating) return;
+		this.regenerating = true;
+		this.regenBtn.disabled = true;
+		this.regenBtn.setText(t('modal.btn.generating'));
+		try {
+			const messages = buildGenerationMessages(this.data.formatId, this.data.source, this.data.instruction);
+			const result = await chatCompletion(this.plugin.getAiConfig(), messages);
+			if (!this.resultEl.isConnected) return;
+			if (!result.trim()) throw new Error(t('modal.error.emptyResult'));
+			this.resultEl.value = result.trim();
+		} catch (e) {
+			new Notice(errText(e));
+		} finally {
+			this.regenerating = false;
+			if (this.regenBtn.isConnected) {
+				this.regenBtn.disabled = false;
+				this.regenBtn.setText(t('modal.regenerate'));
+			}
+		}
 	}
 
 	private pickTarget(): void {
@@ -250,21 +299,7 @@ export class ResultModal extends Modal {
 			const fresh = this.app.vault.getAbstractFileByPath(this.targetFile.path);
 			if (!(fresh instanceof TFile)) throw new Error(t('modal.error.noteGone', { path: this.targetFile.path }));
 			const block = buildInsertBlock(content, this.data.formatId, this.plugin.settings);
-
-			// Активную заметку правим через Editor API: сохраняются курсор, fold-состояние и Undo.
-			const activeView = this.app.workspace.getActiveViewOfType(MarkdownView);
-			if (activeView && activeView.file?.path === fresh.path) {
-				const editor = activeView.editor;
-				const current = editor.getValue();
-				const trailing = (current.match(/\s*$/) ?? [''])[0];
-				const base = current.slice(0, current.length - trailing.length);
-				const insertion = `${base.length > 0 ? '\n\n' : ''}${block}\n`;
-				const from = editor.offsetToPos(base.length);
-				const to = editor.offsetToPos(current.length);
-				editor.replaceRange(insertion, from, to);
-			} else {
-				await this.app.vault.process(fresh, (data) => appendToNote(data, block));
-			}
+			await insertBlockIntoNote(this.app, fresh, block);
 			new Notice(t('modal.notice.inserted', { name: fresh.basename }));
 			this.close();
 		} catch (e) {

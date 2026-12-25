@@ -3,6 +3,31 @@
 All notable changes to AI Notes Assistant are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [1.1.0] — 2026-12-25
+
+### Added
+- **Multiple chat sessions**: session selector in the chat panel, create new chat without losing previous ones (up to 20 sessions × 40 messages), delete the current session with confirmation, automatic titles from the first question. Legacy single `chatHistory` is migrated automatically.
+- **Chat export**: export the active conversation to a Markdown note (`AI Chats/` folder by default, configurable; includes title, date, messages, sources and clickable wiki links); duplicate names get a numeric suffix.
+- **Insert chat answer into a note**: “To note” button on assistant messages opens the note picker and appends the answer with a dated heading (Editor API for the active note, atomic `Vault.process` otherwise).
+- **Regenerate**: “Regenerate” button for the last chat answer and “Regenerate” in the note builder result modal.
+- **Prompt template library** (localized RU/EN): Meeting notes, Risks & questions, Action plan, Ideas & options, Quick summary — available in the note builder (fills format + instruction) and in chat (fills the input).
+- **Optional semantic search**: embedding-based re-ranking of lexical candidates via OpenAI-compatible `{Base URL}/embeddings` (off by default, configurable model, in-memory embedding cache, automatic fallback to lexical search on errors).
+- **Mobile/narrow layout**: media query for ≤520px viewports, responsive modal controls and chat padding.
+- **Playwright E2E tests**: browser harness with a mock Obsidian API, mock SSE/embeddings server and 4 end-to-end scenarios (builder, chat with streaming/stop/sessions/export/insert/regenerate, semantic search, 390px mobile layout). CI job runs them on Ubuntu with Chromium.
+
+### Changed
+- Search switched to OR/BM25 ranking for multiple relevant notes; optional semantic re-rank (weight 0.5).
+- Settings: new options — Semantic search, Embeddings model, Chat export folder.
+- Chat header redesigned with compact icon buttons (new chat, export, delete) and a session selector.
+
+### Security & privacy
+- README (EN/RU) updated: embeddings requests are disclosed in the Network & privacy section; when semantic search is enabled the query and excerpts of candidate notes (up to ~12 candidates) are sent to `{Base URL}/embeddings`.
+- No new network calls unless semantic search is explicitly enabled.
+
+### Tests
+- 55 Vitest unit tests (added chat sessions/export, templates, embeddings, insert helper, semantic rerank).
+- 4 Playwright E2E tests (run locally with Edge; in CI with bundled Chromium).
+
 ## [1.0.0] — 2026-12-25
 
 First public release candidate.

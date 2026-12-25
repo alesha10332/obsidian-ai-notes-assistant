@@ -114,6 +114,37 @@ describe('VaultIndex', () => {
 		expect(index.indexedCount).toBe(1);
 	});
 
+	it('rescores lexical candidates with an optional embedder and falls back on errors', async () => {
+		const { app } = makeApp({
+			'a.md': { content: 'Проект альфа: бюджет и сроки.' },
+			'b.md': { content: 'Проект бета: сроки и поставки.' },
+			'c.md': { content: 'Совсем другая заметка про кулинарию.' },
+		});
+		const index = new VaultIndex();
+		const embedder = async (texts: string[]): Promise<number[][]> =>
+			texts.map((text) => {
+				if (text.includes('бета')) return [1, 0];
+				if (text.includes('альфа')) return [0, 1];
+				return [1, 0];
+			});
+		const semantic = await index.search(app, 'проект', 2, 2600, {
+			embedder,
+			semanticWeight: 1,
+			embeddingCacheKey: 'test-model',
+		});
+		expect(semantic.length).toBeGreaterThan(0);
+		expect(semantic[0].path).toBe('b');
+
+		const lexical = await index.search(app, 'проект', 2);
+		expect(lexical.length).toBeGreaterThan(0);
+
+		const failing = async (): Promise<number[][]> => {
+			throw new Error('embeddings unavailable');
+		};
+		const fallback = await index.search(app, 'проект', 2, 2600, { embedder: failing });
+		expect(fallback.map((r) => r.path).sort()).toEqual(lexical.map((r) => r.path).sort());
+	});
+
 	it('returns empty for a query with only stop words', async () => {
 		const { app } = makeApp({ 'a.md': { content: 'text' } });
 		const index = new VaultIndex();

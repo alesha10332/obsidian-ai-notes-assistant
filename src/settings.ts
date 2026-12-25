@@ -175,6 +175,42 @@ export class AiNotesSettingTab extends PluginSettingTab {
 				}),
 			);
 
+		new Setting(containerEl)
+			.setName(t('settings.semanticSearch.name'))
+			.setDesc(t('settings.semanticSearch.desc'))
+			.addToggle((toggle) =>
+				toggle.setValue(this.plugin.settings.semanticSearch).onChange(async (value) => {
+					this.plugin.settings.semanticSearch = value;
+					await this.plugin.saveSettings();
+				}),
+			);
+
+		new Setting(containerEl)
+			.setName(t('settings.embeddingsModel.name'))
+			.setDesc(t('settings.embeddingsModel.desc'))
+			.addText((text) =>
+				text
+					.setPlaceholder('text-embedding-3-small')
+					.setValue(this.plugin.settings.embeddingsModel)
+					.onChange(async (value) => {
+						this.plugin.settings.embeddingsModel = value.trim();
+						await this.plugin.saveSettings();
+					}),
+			);
+
+		new Setting(containerEl)
+			.setName(t('settings.exportFolder.name'))
+			.setDesc(t('settings.exportFolder.desc'))
+			.addText((text) =>
+				text
+					.setPlaceholder('AI Chats')
+					.setValue(this.plugin.settings.chatExportFolder)
+					.onChange(async (value) => {
+						this.plugin.settings.chatExportFolder = value.trim();
+						await this.plugin.saveSettings();
+					}),
+			);
+
 		new Setting(containerEl).setName(t('settings.section.insert')).setHeading();
 
 		new Setting(containerEl)

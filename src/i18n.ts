@@ -57,6 +57,8 @@ const ru: Record<string, string> = {
 	'modal.sourcePlaceholder': 'Вставьте сюда мысли, заметку или задачу…',
 	'modal.formatName': 'Формат',
 	'modal.formatDesc': 'Чек-лист, идеи, конспект или своя инструкция',
+	'modal.templateName': 'Шаблон',
+	'modal.templateDesc': 'Готовые инструкции для типовых задач',
 	'modal.instructionCustomName': 'Своя инструкция (обязательно)',
 	'modal.instructionCustomDesc': 'Опишите, что ИИ должен сделать с исходным текстом',
 	'modal.instructionCustomPlaceholder': 'Например: выдели риски и открытые вопросы, оформи списком',
@@ -216,6 +218,55 @@ const ru: Record<string, string> = {
 	'note.error.empty': 'Пустое имя заметки.',
 	'note.error.dot': 'Имя заметки не должно начинаться с точки.',
 	'note.error.existsFolder': 'По этому пути уже есть папка.',
+
+	'chat.untitled': 'Новый чат',
+	'chat.newSessionTitle': 'Создать новый чат',
+	'chat.exportTitle': 'Экспортировать чат в заметку',
+	'chat.exported': 'Чат сохранён в «{name}»',
+	'chat.exportFailed': 'Не удалось экспортировать чат: {err}',
+	'chat.exportEmpty': 'Чат пуст — нечего экспортировать.',
+	'chat.export.defaultTitle': 'История чата с ИИ',
+	'chat.export.user': 'Вы',
+	'chat.export.assistant': 'ИИ',
+	'chat.export.date': 'Дата',
+	'chat.export.fileName': 'Чат с ИИ {date}',
+	'chat.deleteTitle': 'Удалить чат?',
+	'chat.deleteText': 'Текущий диалог будет удалён без возможности восстановления.',
+	'chat.deleteConfirm': 'Удалить',
+	'chat.deleteBtnTitle': 'Удалить текущий чат',
+	'chat.insertBtn': 'В заметку',
+	'chat.insertBtnTitle': 'Вставить ответ в заметку…',
+	'chat.inserted': 'Ответ добавлен в «{name}»',
+	'chat.regenerate': 'Ещё раз',
+	'chat.regenerateTitle': 'Сгенерировать ответ заново',
+	'chat.template.placeholder': 'Шаблон запроса…',
+	'chat.hint.vaultSemantic': 'Поиск по заметкам ({n} шт.) с семантическим ранжированием',
+	'modal.regenerate': 'Сгенерировать ещё раз',
+
+	'template.none': 'Без шаблона',
+	'template.meeting.label': 'Протокол встречи',
+	'template.meeting.instruction':
+		'Составь протокол встречи по исходному тексту: участники и тема (если есть), краткое резюме, принятые решения и список задач в формате `- [ ] задача — ответственный — срок` (если указаны). Оформляй как Markdown с подзаголовками `###`.',
+	'template.risks.label': 'Риски и вопросы',
+	'template.risks.instruction':
+		'Выдели из исходного текста риски, противоречия, неясности и открытые вопросы. Оформи двумя разделами `### Риски` и `### Открытые вопросы`; каждый пункт — кратко, с пояснением и, если возможно, вариантом решения.',
+	'template.actions.label': 'План действий',
+	'template.actions.instruction':
+		'Преврати исходный текст в пошаговый план действий: пронумерованные шаги с ожидаемым результатом, затем чек-лист `- [ ] ...` для немедленного выполнения. Сохрани сроки, имена и зависимости между шагами.',
+	'template.ideas.label': 'Идеи и варианты',
+	'template.ideas.instruction':
+		'Предложи 5–8 идей и вариантов развития темы из исходного текста. Оформляй списком `- **Идея** — суть и ожидаемый эффект`. Сгруппируй идеи по смыслу, если это уместно.',
+	'template.summary.label': 'Краткий конспект',
+	'template.summary.instruction':
+		'Сделай краткий структурированный конспект исходного текста: 1–2 предложения сути, ключевые тезисы списком и вывод/следующий шаг. Сохрани важные имена, даты, числа и термины.',
+
+	'settings.semanticSearch.name': 'Семантический поиск (эмбеддинги)',
+	'settings.semanticSearch.desc':
+		'Опционально: переранжировать найденные заметки по семантической близости через `{Base URL}/embeddings`. Запрос и фрагменты заметок-кандидатов отправляются на API. Если эндпоинт недоступен — используется обычный поиск.',
+	'settings.embeddingsModel.name': 'Модель эмбеддингов',
+	'settings.embeddingsModel.desc': 'Например: text-embedding-3-small (OpenAI), nomic-embed-text (Ollama), bge-m3. Используется только при включённом семантическом поиске.',
+	'settings.exportFolder.name': 'Папка для экспорта чата',
+	'settings.exportFolder.desc': 'Куда сохранять Markdown-заметки при экспорте чата. Пусто — в корень хранилища.',
 };
 
 const en: Record<string, string> = {
@@ -253,6 +304,8 @@ const en: Record<string, string> = {
 	'modal.sourcePlaceholder': 'Paste thoughts, a note or a task here…',
 	'modal.formatName': 'Format',
 	'modal.formatDesc': 'Checklist, ideas, summary or a custom instruction',
+	'modal.templateName': 'Template',
+	'modal.templateDesc': 'Ready-made instructions for common tasks',
 	'modal.instructionCustomName': 'Custom instruction (required)',
 	'modal.instructionCustomDesc': 'Describe what the AI should do with the source text',
 	'modal.instructionCustomPlaceholder': 'For example: extract risks and open questions as a list',
@@ -411,6 +464,55 @@ const en: Record<string, string> = {
 	'note.error.empty': 'Note name is empty.',
 	'note.error.dot': 'Note name must not start with a dot.',
 	'note.error.existsFolder': 'A folder already exists at this path.',
+
+	'chat.untitled': 'New chat',
+	'chat.newSessionTitle': 'Create a new chat',
+	'chat.exportTitle': 'Export chat to a note',
+	'chat.exported': 'Chat saved to "{name}"',
+	'chat.exportFailed': 'Could not export chat: {err}',
+	'chat.exportEmpty': 'Chat is empty — nothing to export.',
+	'chat.export.defaultTitle': 'AI chat history',
+	'chat.export.user': 'You',
+	'chat.export.assistant': 'AI',
+	'chat.export.date': 'Date',
+	'chat.export.fileName': 'AI Chat {date}',
+	'chat.deleteTitle': 'Delete chat?',
+	'chat.deleteText': 'The current conversation will be deleted permanently.',
+	'chat.deleteConfirm': 'Delete',
+	'chat.deleteBtnTitle': 'Delete current chat',
+	'chat.insertBtn': 'To note',
+	'chat.insertBtnTitle': 'Append answer to a note…',
+	'chat.inserted': 'Answer added to "{name}"',
+	'chat.regenerate': 'Regenerate',
+	'chat.regenerateTitle': 'Regenerate answer',
+	'chat.template.placeholder': 'Prompt template…',
+	'chat.hint.vaultSemantic': 'Searches {n} notes with semantic re-ranking',
+	'modal.regenerate': 'Regenerate',
+
+	'template.none': 'No template',
+	'template.meeting.label': 'Meeting notes',
+	'template.meeting.instruction':
+		'Create meeting notes from the source text: participants and topic (if present), a short summary, decisions made, and action items as `- [ ] task — owner — due date` (when provided). Use Markdown with `###` subheadings.',
+	'template.risks.label': 'Risks & questions',
+	'template.risks.instruction':
+		'Extract risks, contradictions, gaps and open questions from the source text. Format as two sections `### Risks` and `### Open questions`; keep each item short with an explanation and, if possible, a suggested option.',
+	'template.actions.label': 'Action plan',
+	'template.actions.instruction':
+		'Turn the source text into a step-by-step action plan: numbered steps with expected outcome, then a checklist `- [ ] ...` for immediate actions. Keep deadlines, owners and dependencies.',
+	'template.ideas.label': 'Ideas & options',
+	'template.ideas.instruction':
+		'Propose 5–8 ideas and options to develop the topic from the source text. Format as `- **Idea** — summary and expected effect`. Group related ideas when useful.',
+	'template.summary.label': 'Quick summary',
+	'template.summary.instruction':
+		'Write a concise structured summary of the source text: 1–2 sentences of essence, key points as a list, and a conclusion/next step. Keep important names, dates, numbers and terms.',
+
+	'settings.semanticSearch.name': 'Semantic search (embeddings)',
+	'settings.semanticSearch.desc':
+		'Optional: re-rank retrieved notes by semantic similarity via `{Base URL}/embeddings`. The query and candidate note excerpts are sent to the API. Falls back to lexical search if the endpoint fails.',
+	'settings.embeddingsModel.name': 'Embeddings model',
+	'settings.embeddingsModel.desc': 'For example: text-embedding-3-small (OpenAI), nomic-embed-text (Ollama), bge-m3. Used only when semantic search is enabled.',
+	'settings.exportFolder.name': 'Chat export folder',
+	'settings.exportFolder.desc': 'Folder for Markdown notes created by chat export. Empty — vault root.',
 };
 
 const dicts: Record<Locale, Record<string, string>> = { ru, en };

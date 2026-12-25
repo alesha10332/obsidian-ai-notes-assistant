@@ -1,9 +1,10 @@
 {
-	"id": "ai-notes-assistant",
-	"name": "AI Notes Assistant",
-	"version": "1.0.0",
-	"minAppVersion": "1.11.4",
-	"description": "Turn selected text into checklists, ideas or summaries and append to a chosen note; chat with your notes with sources. Works with any OpenAI-compatible API or a local OpenCode bridge.",
-	"author": "sklad",
-	"isDesktopOnly": false
+    "id":  "ai-notes-assistant",
+    "name":  "AI Notes Assistant",
+    "version":  "1.1.0",
+    "minAppVersion":  "1.11.4",
+    "description":  "Turn selected text into checklists, ideas or summaries and append to a chosen note; chat with your notes with sources. Works with any OpenAI-compatible API or a local OpenCode bridge.",
+    "author":  "sklad",
+    "isDesktopOnly":  false,
+    "authorUrl":  "https://github.com/alesha10332/obsidian-ai-notes-assistant"
 }

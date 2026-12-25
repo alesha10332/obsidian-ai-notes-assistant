@@ -7,11 +7,25 @@ import {
 	DEFAULT_SETTINGS,
 } from './types';
 import { detectLocale, Locale, setLocale, t } from './i18n';
-import { VaultIndex } from './retrieval';
+import { Embedder, VaultIndex } from './retrieval';
 import { AiNotesSettingTab } from './settings';
 import { ProcessModal } from './modals';
 import { AiChatView, VIEW_TYPE_AI_CHAT } from './chatView';
 import { clamp, sanitizeNoteParts } from './utils';
+import {
+	ChatSession,
+	MAX_CHAT_SESSIONS,
+	appendSessionMessage,
+	chatExportFileName,
+	createChatSession,
+	exportSessionMarkdown,
+	normalizeChatMessages,
+	normalizeChatSessions,
+	serializeSessions,
+	touchSession,
+} from './chatSessions';
+import { embedTexts } from './embeddings';
+import { normalizeBaseUrl } from './ai';
 
 const SECRET_STORAGE_ID = 'ai-notes-assistant-api-key';
 const MAX_STORED_CHAT_MESSAGES = 40;
@@ -27,6 +41,9 @@ const SETTING_KEYS: Array<keyof AiNotesSettings> = [
 	'timeoutSec',
 	'contextChars',
 	'saveChatHistory',
+	'semanticSearch',
+	'embeddingsModel',
+	'chatExportFolder',
 	'language',
 	'addHeading',
 	'headingTemplate',
@@ -35,29 +52,16 @@ const SETTING_KEYS: Array<keyof AiNotesSettings> = [
 interface RawData extends Partial<AiNotesSettings> {
 	/** Устаревшее поле: ключ лежал открытым текстом в data.json. */
 	apiKey?: unknown;
+	/** Устаревшее поле: одна история чата до появления сессий. */
 	chatHistory?: unknown;
-}
-
-function normalizeChatHistory(raw: unknown): ChatMessage[] {
-	if (!Array.isArray(raw)) return [];
-	const out: ChatMessage[] = [];
-	for (const item of raw) {
-		if (!item || typeof item !== 'object') continue;
-		const obj = item as Record<string, unknown>;
-		if (obj.role !== 'user' && obj.role !== 'assistant') continue;
-		if (typeof obj.content !== 'string' || !obj.content) continue;
-		const msg: ChatMessage = { role: obj.role, content: obj.content };
-		if (Array.isArray(obj.sources)) {
-			msg.sources = obj.sources.filter((s): s is string => typeof s === 'string');
-		}
-		out.push(msg);
-	}
-	return out.slice(-MAX_STORED_CHAT_MESSAGES);
+	chatSessions?: unknown;
+	activeChatSessionId?: unknown;
 }
 
 export default class AiNotesPlugin extends Plugin {
 	settings: AiNotesSettings = { ...DEFAULT_SETTINGS };
-	chatHistory: ChatMessage[] = [];
+	chatSessions: ChatSession[] = [];
+	activeChatSessionId = '';
 	readonly index = new VaultIndex();
 	private lastMarkdownView: MarkdownView | null = null;
 
@@ -190,10 +194,122 @@ export default class AiNotesPlugin extends Plugin {
 		}
 	}
 
+	// ---------- Сессии чата ----------
+
+	private ensureSessionState(): ChatSession {
+		if (this.chatSessions.length === 0) {
+			this.chatSessions = [createChatSession()];
+		}
+		let session = this.chatSessions.find((s) => s.id === this.activeChatSessionId);
+		if (!session) {
+			session = this.chatSessions[0];
+			this.activeChatSessionId = session.id;
+		}
+		return session;
+	}
+
+	get activeSession(): ChatSession {
+		return this.ensureSessionState();
+	}
+
+	/** Совместимость с ранними сборками/скриптами: история = сообщения активной сессии. */
+	get chatHistory(): ChatMessage[] {
+		return this.activeSession.messages;
+	}
+
+	set chatHistory(messages: ChatMessage[]) {
+		const session = this.activeSession;
+		session.messages = Array.isArray(messages) ? messages : [];
+		session.title = '';
+		touchSession(session);
+	}
+
+	appendChatMessage(msg: ChatMessage): void {
+		appendSessionMessage(this.activeSession, msg);
+	}
+
+	async createNewChatSession(): Promise<ChatSession> {
+		const session = createChatSession();
+		this.chatSessions.unshift(session);
+		if (this.chatSessions.length > MAX_CHAT_SESSIONS) {
+			this.chatSessions.splice(MAX_CHAT_SESSIONS);
+		}
+		this.activeChatSessionId = session.id;
+		await this.persistChatHistory();
+		return session;
+	}
+
+	async selectChatSession(id: string): Promise<void> {
+		if (!this.chatSessions.some((s) => s.id === id)) return;
+		this.activeChatSessionId = id;
+		await this.saveSettings();
+	}
+
+	async deleteChatSession(id: string): Promise<void> {
+		this.chatSessions = this.chatSessions.filter((s) => s.id !== id);
+		this.ensureSessionState();
+		await this.persistChatHistory();
+	}
+
+	async persistChatHistory(): Promise<void> {
+		this.ensureSessionState();
+		await this.saveSettings();
+	}
+
+	/** Экспортирует активный диалог в новую заметку (папка из настроек). */
+	async exportActiveChat(): Promise<TFile | null> {
+		const session = this.activeSession;
+		if (!session.messages.some((m) => !m.error && m.content.trim())) return null;
+		const markdown = exportSessionMarkdown(session);
+		const baseName = chatExportFileName(session);
+		const folderRaw = (this.settings.chatExportFolder ?? '').trim().replace(/\\/g, '/');
+		const parts = folderRaw
+			.split('/')
+			.map((p) => p.trim())
+			.filter((p) => p.length > 0 && p !== '.' && p !== '..' && !p.startsWith('.'));
+		const folder = parts.join('/');
+		if (folder) await this.ensureFolder(folder);
+		let path = normalizePath(folder ? `${folder}/${baseName}.md` : `${baseName}.md`);
+		let counter = 2;
+		while (this.app.vault.getAbstractFileByPath(path)) {
+			path = normalizePath(folder ? `${folder}/${baseName} ${counter}.md` : `${baseName} ${counter}.md`);
+			counter++;
+		}
+		const file = await this.app.vault.create(path, markdown);
+		try {
+			const leaf = this.app.workspace.getLeaf(false);
+			await leaf.openFile(file);
+		} catch {
+			// заметка уже создана; ошибка открытия не критична
+		}
+		return file;
+	}
+
+	private async ensureFolder(folderPath: string): Promise<void> {
+		const parts = folderPath.split('/').map((p) => p.trim()).filter(Boolean);
+		let current = '';
+		for (const part of parts) {
+			current = current ? `${current}/${part}` : part;
+			if (!this.app.vault.getAbstractFileByPath(current)) {
+				try {
+					await this.app.vault.createFolder(current);
+				} catch (e) {
+					if (!this.app.vault.getAbstractFileByPath(current)) throw e;
+				}
+			}
+		}
+	}
+
+	// ---------- API / секреты / эмбеддинги ----------
+
 	/** Ключ API хранится в SecretStorage Obsidian; settings хранят только имя секрета. */
 	getApiKey(): string {
 		const id = (this.settings.apiKeySecret ?? '').trim();
 		if (!id) return '';
+		return this.getApiKeyById(id);
+	}
+
+	private getApiKeyById(id: string): string {
 		try {
 			return this.app.secretStorage?.getSecret(id)?.trim() ?? '';
 		} catch {
@@ -214,6 +330,23 @@ export default class AiNotesPlugin extends Plugin {
 		};
 	}
 
+	/** Функция эмбеддингов для семантического ре-ранжирования (или undefined). */
+	getEmbedder(): Embedder | undefined {
+		if (!this.settings.semanticSearch) return undefined;
+		const model = (this.settings.embeddingsModel ?? '').trim();
+		const baseUrl = normalizeBaseUrl(this.settings.baseUrl);
+		if (!model || !baseUrl) return undefined;
+		const apiKey = this.getApiKey();
+		const timeoutSec = Math.min(60, Math.max(5, this.settings.timeoutSec || 30));
+		return (texts: string[]) => embedTexts({ baseUrl, apiKey, model, timeoutSec }, texts);
+	}
+
+	getEmbeddingCacheKey(): string {
+		return `${normalizeBaseUrl(this.settings.baseUrl)}|${(this.settings.embeddingsModel ?? '').trim()}`;
+	}
+
+	// ---------- Заметки ----------
+
 	/** Создаёт заметку по имени (можно с папками через «/»). Если уже существует — возвращает её. */
 	async createNote(rawName: string): Promise<TFile> {
 		const parts = sanitizeNoteParts(rawName);
@@ -221,20 +354,11 @@ export default class AiNotesPlugin extends Plugin {
 		const existing = this.app.vault.getAbstractFileByPath(path);
 		if (existing instanceof TFile) return existing;
 		if (existing) throw new Error(t('note.error.existsFolder'));
-
-		let current = '';
-		for (let i = 0; i < parts.length - 1; i++) {
-			current = current ? `${current}/${parts[i]}` : parts[i];
-			if (!this.app.vault.getAbstractFileByPath(current)) {
-				try {
-					await this.app.vault.createFolder(current);
-				} catch (e) {
-					if (!this.app.vault.getAbstractFileByPath(current)) throw e;
-				}
-			}
-		}
+		if (parts.length > 1) await this.ensureFolder(parts.slice(0, -1).join('/'));
 		return await this.app.vault.create(path, '');
 	}
+
+	// ---------- Настройки ----------
 
 	async loadSettings(): Promise<void> {
 		const raw = (await this.loadData()) as RawData | null;
@@ -263,15 +387,20 @@ export default class AiNotesPlugin extends Plugin {
 		this.settings.sendTemperature = this.settings.sendTemperature !== false;
 		this.settings.streaming = this.settings.streaming !== false;
 		this.settings.saveChatHistory = this.settings.saveChatHistory !== false;
+		this.settings.semanticSearch = this.settings.semanticSearch === true;
 		this.settings.addHeading = this.settings.addHeading !== false;
 		this.settings.language = this.settings.language === 'ru' || this.settings.language === 'en' ? this.settings.language : 'auto';
 		this.settings.headingTemplate = typeof this.settings.headingTemplate === 'string' ? this.settings.headingTemplate : '';
 		this.settings.baseUrl = typeof this.settings.baseUrl === 'string' ? this.settings.baseUrl.trim() : DEFAULT_SETTINGS.baseUrl;
 		this.settings.model = typeof this.settings.model === 'string' ? this.settings.model.trim() : DEFAULT_SETTINGS.model;
 		this.settings.apiKeySecret = typeof this.settings.apiKeySecret === 'string' ? this.settings.apiKeySecret.trim() : '';
+		this.settings.embeddingsModel = typeof this.settings.embeddingsModel === 'string' && this.settings.embeddingsModel.trim()
+			? this.settings.embeddingsModel.trim()
+			: DEFAULT_SETTINGS.embeddingsModel;
+		this.settings.chatExportFolder = typeof this.settings.chatExportFolder === 'string' ? this.settings.chatExportFolder.trim() : DEFAULT_SETTINGS.chatExportFolder;
 
 		// Миграция старого ключа из data.json в SecretStorage.
-		let needsSave = 'apiKey' in data;
+		let needsSave = 'apiKey' in data || 'chatHistory' in data;
 		const legacyKey = typeof data.apiKey === 'string' ? data.apiKey.trim() : '';
 		if (legacyKey) {
 			try {
@@ -283,31 +412,38 @@ export default class AiNotesPlugin extends Plugin {
 				// если SecretStorage недоступен — ключ будет потерян, но в data.json его не оставляем
 			}
 		}
+		if (legacyKey) needsSave = true;
 
-		this.chatHistory = this.settings.saveChatHistory ? normalizeChatHistory(data.chatHistory) : [];
-		if (needsSave) await this.saveSettings();
-	}
-
-	private getApiKeyById(id: string): string {
-		try {
-			return this.app.secretStorage?.getSecret(id)?.trim() ?? '';
-		} catch {
-			return '';
+		// Загрузка сессий (или миграция старой одиночной истории).
+		let sessions: ChatSession[] = [];
+		if (this.settings.saveChatHistory) {
+			sessions = normalizeChatSessions(data.chatSessions);
+			if (sessions.length === 0 && Array.isArray(data.chatHistory)) {
+				const legacyMessages = normalizeChatMessages(data.chatHistory);
+				if (legacyMessages.length > 0) {
+					const legacySession = createChatSession();
+					legacySession.messages = legacyMessages;
+					touchSession(legacySession);
+					sessions = [legacySession];
+					needsSave = true;
+				}
+			}
 		}
+		if (sessions.length === 0) sessions = [createChatSession()];
+		this.chatSessions = sessions;
+		const savedActive = typeof data.activeChatSessionId === 'string' ? data.activeChatSessionId : '';
+		this.activeChatSessionId = sessions.some((s) => s.id === savedActive) ? savedActive : sessions[0].id;
+
+		if (needsSave) await this.saveSettings();
 	}
 
 	async saveSettings(): Promise<void> {
 		const payload: Record<string, unknown> = { ...this.settings };
-		if (this.settings.saveChatHistory && this.chatHistory.length > 0) {
-			payload.chatHistory = this.chatHistory.slice(-MAX_STORED_CHAT_MESSAGES);
+		if (this.settings.saveChatHistory) {
+			this.ensureSessionState();
+			payload.chatSessions = serializeSessions(this.chatSessions);
+			payload.activeChatSessionId = this.activeChatSessionId;
 		}
 		await this.saveData(payload);
-	}
-
-	async persistChatHistory(): Promise<void> {
-		if (this.chatHistory.length > MAX_STORED_CHAT_MESSAGES) {
-			this.chatHistory.splice(0, this.chatHistory.length - MAX_STORED_CHAT_MESSAGES);
-		}
-		await this.saveSettings();
 	}
 }

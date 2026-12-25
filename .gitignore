@@ -1,14 +1,19 @@
-# Сборочные артефакты
+# Build artifacts
 main.js
 main.js.map
 
-# Зависимости
+# Dependencies
 node_modules/
 
-# Сборка и архивы
+# Build and archives
 dist/
 *.zip
 
-# Локальные данные
+# Local data
 data.json
 .DS_Store
+
+# Tests / E2E
+tests/e2e/dist/
+test-results/
+playwright-report/

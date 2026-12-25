@@ -14,6 +14,9 @@ export interface AiNotesSettings {
 	timeoutSec: number;
 	contextChars: number;
 	saveChatHistory: boolean;
+	semanticSearch: boolean;
+	embeddingsModel: string;
+	chatExportFolder: string;
 	language: 'auto' | Locale;
 	addHeading: boolean;
 	headingTemplate: string;
@@ -30,6 +33,9 @@ export const DEFAULT_SETTINGS: AiNotesSettings = {
 	timeoutSec: 120,
 	contextChars: 16000,
 	saveChatHistory: true,
+	semanticSearch: false,
+	embeddingsModel: 'text-embedding-3-small',
+	chatExportFolder: 'AI Chats',
 	language: 'auto',
 	addHeading: true,
 	headingTemplate: '',
